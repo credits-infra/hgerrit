@@ -41,7 +41,7 @@ cmd/hgerrit
 ### Phase 2: Process Scheduler & Core State Machine (`runner`, `core`)
 - [x] Task 2.1: 实现子进程双路日志与 100ms 批量 SSE Broker `internal/runner`，同步 `docs/configuration.md`
 - [x] Task 2.2: 实现 Change 生命周期、幂等 `upload_patchset`、`Verified` 门禁与 Executor 视图隔离 `internal/core`，同步 `docs/architecture.md`
-- [ ] Task 2.3: 实现 Reviewer 收件箱、Thread 举证护栏、投票与 Quorum/Skip `internal/core`，同步 `docs/architecture.md`
+- [x] Task 2.3: 实现 Reviewer 收件箱、Thread 举证护栏、投票与 Quorum/Skip `internal/core`，同步 `docs/architecture.md`
 - [ ] Task 2.4: 实现 Orchestrator Triage 护栏、`-2` 否决锁、`Human-Override` 与 Markdown 导出 `internal/core`，同步 `docs/architecture.md`
 - [ ] Checkpoint 2: `go test -race ./... && go vet ./...` 全通过
 

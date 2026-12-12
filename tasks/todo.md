@@ -113,11 +113,11 @@
 ### Task 2.3: Implement reviewer inbox, threads, voting, quorum, and skip (`internal/core`)
 **Description:** Implement `GetInbox`, `GetFileDiff`, `AddThread`, `ReplyThread` (counterexample required on disputed threads), `Vote`, and `SkipReviewer`, syncing `docs/architecture.md`.
 **Acceptance criteria:**
-- [ ] `reviewer_mutual_visibility` controls cross-reviewer thread visibility
-- [ ] Reviewer reply to `DISPUTED` thread requires non-empty `counterexample`
-- [ ] Quorum or all non-skipped votes transition `IN_REVIEW` -> `CODE_ORCHESTRATOR_TRIAGE`
+- [x] `reviewer_mutual_visibility` controls cross-reviewer thread visibility
+- [x] Reviewer reply to `DISPUTED` thread requires non-empty `counterexample`
+- [x] Quorum or all non-skipped votes transition `IN_REVIEW` -> `CODE_ORCHESTRATOR_TRIAGE`
 **Verification:**
-- [ ] `go test -race -v ./internal/core/...`
+- [x] `go test -race -v ./internal/core/...`
 **Dependencies:** Task 2.2
 **Files likely touched:** `internal/core/review.go`, `internal/core/review_test.go`, `docs/architecture.md`
 **Estimated scope:** Small (3 files)

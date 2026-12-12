@@ -92,6 +92,8 @@ INIT ──► VERIFYING ──(失败: Verified -1)──► EXECUTOR_FIXING
 - **幂等重传**：在 `VERIFYING` 或 `IN_REVIEW` 状态下再次调用 `upload_patchset`，若工作区 Tree SHA 未变，直接返回既有结果，避免重复拉起审校子进程。
 - **Executor 视野隔离**：`GetTodoFix` 仅返回经 Orchestrator 裁决或 `Verified` 生成的 `todo_fixes` 清单，屏蔽 Reviewer 原始行级评论。
 - **漏投票保护**：`driver: "exec"` 子进程即使以退出码 `0` 结束，若未落库对应的 `Code-Review` 投票，运行状态依然标记为 `FAILED`。
+- **Reviewer 视野与举证**：`GetInbox` 根据 `reviewer_mutual_visibility` 决定同轮评论是否互看；Reviewer 回复 `DISPUTED` 状态线程时必须附带可复现失败输入反例（`counterexample`）。
+- **Quorum 与防掉队**：有效投票数达到 `quorum` 或全部未跳过审校者均已投票时，状态自动流转至 `CODE_ORCHESTRATOR_TRIAGE`；`SkipReviewer` 可踢出卡死节点重新触发判定。
 
 ## V1 边界与已知局限
 
