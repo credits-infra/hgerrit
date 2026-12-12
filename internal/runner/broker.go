@@ -1,0 +1,85 @@
+package runner
+
+import (
+	"sync"
+	"time"
+)
+
+const (
+	EventLog       = "log"
+	EventState     = "state"
+	EventVote      = "vote"
+	EventThread    = "thread"
+	EventPatchset  = "patchset"
+	EventRunStatus = "run_status"
+)
+
+// Event represents a typed real-time event published per change.
+type Event struct {
+	ChangeID string    `json:"change_id"`
+	Type     string    `json:"type"`
+	Actor    string    `json:"actor,omitempty"`
+	Patchset int       `json:"patchset,omitempty"`
+	Data     any       `json:"data,omitempty"`
+	Time     time.Time `json:"time"`
+}
+
+// Broker fans out change-scoped events to active SSE and wait_for_triage subscribers.
+type Broker struct {
+	mu   sync.RWMutex
+	subs map[string]map[chan Event]struct{}
+}
+
+// NewBroker constructs an event broker.
+func NewBroker() *Broker {
+	return &Broker{
+		subs: make(map[string]map[chan Event]struct{}),
+	}
+}
+
+// Subscribe registers a listener for changeID and returns a channel plus an unsubscribe func.
+func (b *Broker) Subscribe(changeID string) (<-chan Event, func()) {
+	ch := make(chan Event, 128)
+	b.mu.Lock()
+	if b.subs[changeID] == nil {
+		b.subs[changeID] = make(map[chan Event]struct{})
+	}
+	b.subs[changeID][ch] = struct{}{}
+	b.mu.Unlock()
+
+	var once sync.Once
+	unsub := func() {
+		once.Do(func() {
+			b.mu.Lock()
+			if set, ok := b.subs[changeID]; ok {
+				delete(set, ch)
+				if len(set) == 0 {
+					delete(b.subs, changeID)
+				}
+			}
+			close(ch)
+			b.mu.Unlock()
+		})
+	}
+	return ch, unsub
+}
+
+// Publish broadcasts an event to all subscribers of ev.ChangeID without blocking.
+func (b *Broker) Publish(ev Event) {
+	if b == nil {
+		return
+	}
+	if ev.Time.IsZero() {
+		ev.Time = time.Now().UTC()
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	set := b.subs[ev.ChangeID]
+	for ch := range set {
+		select {
+		case ch <- ev:
+		default:
+			// Drop if subscriber buffer is saturated to avoid stalling subprocess output.
+		}
+	}
+}

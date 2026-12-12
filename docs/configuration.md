@@ -65,6 +65,13 @@ hooks:
 - `{{.ChangeID}}`：当前 Change ID
 - `{{.Patchset}}`：当前 Patchset 编号（整数）
 
+## 子进程日志与环境变量
+
+`internal/runner` 拉起 `verified` 命令或 `driver: "exec"` 外部审校进程时，统一执行以下运行时封装：
+
+- **环境变量注入**：自动设置 `NO_COLOR=1`、`TERM=dumb` 与 `HGERRIT_AGENT=1`，关闭彩色控制符与动态进度条，同时阻止子进程调用人工专属指令。
+- **双路输出落盘**：合并捕获 `stdout` 与 `stderr`，同步写入 `<git-common-dir>/hgerrit/logs/<change-id>/ps<N>/<actor>.log` 并按 100ms 窗口批量推送至内存 SSE 广播通道。
+
 ## 边界与限制
 
 - 缺失配置文件时不报错，直接回退内置默认值；配置文件存在且 YAML 解析或字段校验失败时，命令直接中止并返回明确错误。

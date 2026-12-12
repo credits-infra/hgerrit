@@ -89,11 +89,11 @@
 ### Task 2.1: Implement subprocess runner and 100ms batched SSE broker (`internal/runner`)
 **Description:** Implement `Broker` pub/sub and `RunCommand` with `NO_COLOR=1`, `TERM=dumb`, `HGERRIT_AGENT=1`, dual-write to `.git/hgerrit/logs/` and 100ms-batched SSE stream, syncing `docs/configuration.md`.
 **Acceptance criteria:**
-- [ ] Subprocess stdout+stderr merge into log file and 100ms-batched SSE events
-- [ ] Injects required env vars and enforces command timeout
-- [ ] `docs/configuration.md` updated with runner log and env behavior
+- [x] Subprocess stdout+stderr merge into log file and 100ms-batched SSE events
+- [x] Injects required env vars and enforces command timeout
+- [x] `docs/configuration.md` updated with runner log and env behavior
 **Verification:**
-- [ ] `go test -race -v ./internal/runner/...`
+- [x] `go test -race -v ./internal/runner/...`
 **Dependencies:** Task 0.2
 **Files likely touched:** `internal/runner/broker.go`, `internal/runner/runner.go`, `internal/runner/runner_test.go`, `docs/configuration.md`
 **Estimated scope:** Medium (4 files)
