@@ -55,6 +55,12 @@ cmd/hgerrit
 
 这一机制把工作区与暂存区拍照放进临时索引文件里完成，宿主的 `.git/index` 与 `git status` 输出保持原封不动。
 
+### 只读 Worktree 与差异过滤
+
+- **并发隔离**：`EnsureWorktree` 在 `.git/hgerrit/worktrees/<change-id>/ps<N>` 检出 detached worktree，并将普通文件权限收紧为只读（清除写位），防止并发审校时意外修改文件。清理时 `RemoveWorktree` 先递归恢复写权限，再执行 `git worktree remove --force`。
+- **噪音过滤与 Interdiff**：`DiffStat`、`FileDiff` 与 `FullDiff` 均附带 `--no-ext-diff` 及配置项 `diff_exclude` 对应的 `:(exclude)` 路径匹配规则。增量复审时对比 `ps(N-1)` 与 `psN` 得到 Interdiff。
+- **生命周期清理**：`CloseChange` 删除对应 Change 的全部 Worktree 与 `refs/hgerrit/<change-id>/*` 引用；`GC` 扫描并清理已关闭或失去关联的孤儿 Worktree。
+
 ## V1 边界与已知局限
 
 1. **单仓库本地生命周期**：审校历史、日志与自定义 Git Refs 全部绑定在本地 `.git/hgerrit/` 目录内，V1 不提供跨机器同步或远端 Gerrit 服务端协议兼容。

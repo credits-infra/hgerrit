@@ -57,11 +57,11 @@
 ### Task 1.3: Implement readonly worktrees, diff/interdiff, and cleanup (`internal/gitx`)
 **Description:** Add detached readonly worktree management, `diff_exclude`-filtered numstat/file/full diffs, and `CloseChange`/`GC`, syncing `docs/architecture.md`.
 **Acceptance criteria:**
-- [ ] Detached worktrees mark regular files `0444` and clean up cleanly via `RemoveWorktree`
-- [ ] Diffs apply `:(exclude)` patterns and compute interdiff between patchsets
-- [ ] `docs/architecture.md` updated with worktree and lifecycle cleanup details
+- [x] Detached worktrees mark regular files `0444` and clean up cleanly via `RemoveWorktree`
+- [x] Diffs apply `:(exclude)` patterns and compute interdiff between patchsets
+- [x] `docs/architecture.md` updated with worktree and lifecycle cleanup details
 **Verification:**
-- [ ] `go test -race -v ./internal/gitx/...`
+- [x] `go test -race -v ./internal/gitx/...`
 **Dependencies:** Task 1.2
 **Files likely touched:** `internal/gitx/worktree.go`, `internal/gitx/diff.go`, `internal/gitx/worktree_diff_test.go`, `docs/architecture.md`
 **Estimated scope:** Medium (4 files)
