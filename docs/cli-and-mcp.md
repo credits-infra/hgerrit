@@ -44,6 +44,15 @@ CLI 自动把注册表内的全部 Action 挂载为 kebab-case 子命令，支�
 
 执行任何 `HumanOnly` 命令时，`HumanGuard` 会拦截带有 `HGERRIT_AGENT` 环境变量的调用，调用 `golang.org/x/term` 校验标准输入为真实交互式终端（`isatty`），并在二次确认后放行。
 
+## 双通道一致性校验
+
+`internal/parity` 通过静态契约扫描与动态双通道对拍保障 CLI 与 MCP 对等：
+
+- **静态契约扫描**：校验注册表、CLI 帮助清单、参数 Schema 与按角色裁剪的 MCP `tools/list` 1:1 对齐，确认 `HumanOnly` 操作在 MCP 中完全不可见。
+- **动态双通道对拍**：在两个临时仓库内分别通过 `hgerrit --json` 与内存 Pipe MCP 执行同一组流转与越权拦截用例，断言返回载荷、SQLite 全表快照及 `refs/hgerrit/*` Tree SHA 完全一致。
+
+执行 `go test -race -v ./internal/parity/...` 即可运行全部对拍校验。
+
 ## 边界与限制
 
 - 所有标记 `HumanOnly` 的操作只允许在交互式 CLI 或带 Token 的 Web 界面触发，MCP 通道一律拦截。

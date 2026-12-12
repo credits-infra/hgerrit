@@ -49,8 +49,8 @@ cmd/hgerrit
 - [x] Task 3.1: 实现声明式 Action 注册表与 RBAC `internal/actions`，创建 `docs/cli-and-mcp.md`
 - [x] Task 3.2: 实现 MCP STDIO Server 与有界长轮询 `wait_for_triage` `internal/mcp`，同步 `docs/cli-and-mcp.md`
 - [x] Task 3.3: 实现自动挂载 CLI 与 `HumanOnly` 终端护栏 `internal/cli`，同步 `docs/cli-and-mcp.md`
-- [ ] Task 3.4: 实现静态契约扫描与动态双通道对拍测试 `internal/parity`，同步 `docs/cli-and-mcp.md`
-- [ ] Checkpoint 3: `go test -race ./... && go vet ./...` 全通过
+- [x] Task 3.4: 实现静态契约扫描与动态双通道对拍测试 `internal/parity`，同步 `docs/cli-and-mcp.md`
+- [x] Checkpoint 3: `go test -race ./... && go vet ./...` 全通过
 
 ### Phase 4: Lightweight On-Demand Web UI & Final E2E
 - [ ] Task 4.1: 实现本地 HTTP/SSE 服务与 32 字节随机 Token 鉴权 `internal/web`，创建 `docs/web-ui.md`

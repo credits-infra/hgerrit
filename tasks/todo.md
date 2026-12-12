@@ -181,17 +181,17 @@
 ### Task 3.4: Implement static and dynamic dual-channel parity tests (`internal/parity`)
 **Description:** Add static contract scan and dynamic CLI (`--json`) vs pipe MCP parity suite verifying identical payloads, SQLite snapshots, and Git refs, syncing `docs/cli-and-mcp.md`.
 **Acceptance criteria:**
-- [ ] Static scan verifies 1:1 alignment across Registry, CLI, and role-filtered MCP `tools/list`
-- [ ] Dynamic parity verifies identical outputs, DB snapshots, and Git refs on happy and unauthorized paths
+- [x] Static scan verifies 1:1 alignment across Registry, CLI, and role-filtered MCP `tools/list`
+- [x] Dynamic parity verifies identical outputs, DB snapshots, and Git refs on happy and unauthorized paths
 **Verification:**
-- [ ] `go test -race -v ./internal/parity/...`
+- [x] `go test -race -v ./internal/parity/...`
 **Dependencies:** Tasks 3.2, 3.3
 **Files likely touched:** `internal/parity/parity_test.go`, `docs/cli-and-mcp.md`
 **Estimated scope:** Small (2 files)
 
 ### Checkpoint 3: Dual Channels & Parity
-- [ ] `go test -race ./... && go vet ./...` passes
-- [ ] `docs/` passes `document-style-guard` check
+- [x] `go test -race ./... && go vet ./...` passes
+- [x] `docs/` passes `document-style-guard` check
 
 ---
 
