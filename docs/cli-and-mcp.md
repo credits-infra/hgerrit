@@ -26,6 +26,13 @@
 | `close_change` | `close-change` | `human` | 是 | 清理对应引用与 Worktree 并关闭 Change |
 | `gc` | `gc` | `human` | 是 | 回收孤儿 Worktree 目录 |
 
+## MCP 通道行为规范
+
+通过 `hgerrit mcp --role <role> --actor <actor>` 启动 STDIO JSON-RPC 2.0 服务端，内部日志全部写入 `stderr` 或 `.git/hgerrit/debug.log`，确保 `stdout` 仅输出合法 JSON-RPC 帧。
+
+- **动态工具裁剪**：`tools/list` 仅暴露当前 `--role` 获准调用且非 `HumanOnly` 的 Action。
+- **有界长轮询**：`wait_for_triage` 默认等待 `90` 秒；若调用参数携带 `_meta.progressToken`，期间投票数变化时持续发送 `notifications/progress`；到达可裁决状态立即返回 `TriageInbox`，超时则安全返回 `ready: false` 与 `next_poll_hint`。
+
 ## 边界与限制
 
 - 所有标记 `HumanOnly` 的操作只允许在交互式 CLI 或带 Token 的 Web 界面触发，MCP 通道一律拦截。

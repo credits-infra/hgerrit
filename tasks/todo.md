@@ -157,11 +157,11 @@
 ### Task 3.2: Implement MCP STDIO server and bounded `wait_for_triage` (`internal/mcp`)
 **Description:** Build JSON-RPC 2.0 STDIO server locked to `--role`/`--actor`, pure stdout, filtered `tools/list`, and bounded `wait_for_triage` with `notifications/progress`, syncing `docs/cli-and-mcp.md`.
 **Acceptance criteria:**
-- [ ] `stdout` emits only valid JSON-RPC frames; logs go to `errOut`/debug file
-- [ ] `tools/list` excludes `HumanOnly` and unauthorized role tools
-- [ ] `wait_for_triage` emits progress notifications and wakes early or returns structured timeout hint
+- [x] `stdout` emits only valid JSON-RPC frames; logs go to `errOut`/debug file
+- [x] `tools/list` excludes `HumanOnly` and unauthorized role tools
+- [x] `wait_for_triage` emits progress notifications and wakes early or returns structured timeout hint
 **Verification:**
-- [ ] `go test -race -v ./internal/mcp/...`
+- [x] `go test -race -v ./internal/mcp/...`
 **Dependencies:** Task 3.1
 **Files likely touched:** `internal/mcp/server.go`, `internal/mcp/wait.go`, `internal/mcp/server_test.go`, `docs/cli-and-mcp.md`
 **Estimated scope:** Medium (4 files)
