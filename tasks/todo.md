@@ -145,11 +145,11 @@
 ### Task 3.1: Implement declarative action registry (`internal/actions`) and `docs/cli-and-mcp.md`
 **Description:** Build struct-tag reflection generating MCP JSON Schema + CLI flags from shared parameter structs and enforce RBAC + `HumanOnly` rules, creating `docs/cli-and-mcp.md`.
 **Acceptance criteria:**
-- [ ] Single Go struct defines both MCP `inputSchema` and CLI flags per action
-- [ ] Disallowed roles and `HumanOnly` on `ChannelMCP` are rejected by `Registry.Invoke`
-- [ ] `docs/cli-and-mcp.md` documents the RBAC matrix and action catalog
+- [x] Single Go struct defines both MCP `inputSchema` and CLI flags per action
+- [x] Disallowed roles and `HumanOnly` on `ChannelMCP` are rejected by `Registry.Invoke`
+- [x] `docs/cli-and-mcp.md` documents the RBAC matrix and action catalog
 **Verification:**
-- [ ] `go test -race -v ./internal/actions/...`
+- [x] `go test -race -v ./internal/actions/...`
 **Dependencies:** Task 2.4
 **Files likely touched:** `internal/actions/registry.go`, `internal/actions/schema.go`, `internal/actions/actions_test.go`, `docs/cli-and-mcp.md`
 **Estimated scope:** Medium (4 files)

@@ -1,0 +1,32 @@
+# CLI 与 MCP 双通道规范
+
+`internal/actions` 通过结构体 Tag 统一生成 MCP JSON Schema 与 CLI 参数定义，并在调用入口硬性校验角色权限与 `HumanOnly` 边界。两个通道共用同一套核心逻辑，确保参数校验、返回值结构和状态流转保持一致。
+
+## 角色权限矩阵
+
+| Action（MCP） | CLI 子命令 | 允许角色 | `HumanOnly` | 说明 |
+| --- | --- | --- | --- | --- |
+| `create_change` | `create-change` | `orchestrator`, `human` | 否 | 基于当前 `HEAD` 初始化 Change |
+| `list_changes` | `list-changes` | 全部角色 | 否 | 列出仓库内全部 Change |
+| `get_change` | `get-change` | `orchestrator`, `human` | 否 | 获取 Change 完整明细与审计日志 |
+| `upload_patchset` | `upload-patchset` | `orchestrator`, `executor`, `human` | 否 | 采集无损快照并触发 `Verified` 与审校 |
+| `get_todo_fix` | `get-todo-fix` | `orchestrator`, `executor`, `human` | 否 | 获取隔离后的待修复清单 |
+| `get_inbox` | `get-inbox` | `reviewer`, `human` | 否 | 获取工作树路径、Diff 摘要与可见线程 |
+| `get_file_diff` | `get-file-diff` | `orchestrator`, `reviewer`, `human` | 否 | 按需拉取单文件 Diff / Interdiff |
+| `get_triage_inbox` | `get-triage-inbox` | `orchestrator`, `human` | 否 | 获取 Triage 汇总视图与 `-2` 锁定状态 |
+| `add_thread` | `add-thread` | `reviewer`, `human` | 否 | 提交行级审校线程 |
+| `reply_thread` | `reply-thread` | `orchestrator`, `reviewer`, `human` | 否 | 回复审校线程（`DISPUTED` 续审须附反例） |
+| `vote` | `vote` | `reviewer` | 否 | 投出 `Code-Review`（`-2`/`-1`/`+1`/`+2`） |
+| `triage_thread` | `triage-thread` | `orchestrator`, `human` | 否 | 逐条裁决 `ACCEPT` / `DISPUTE` / `WONTFIX` |
+| `finalize_triage` | `finalize-triage` | `orchestrator`, `human` | 否 | 汇总裁决并推进状态 |
+| `wait_for_triage` | `wait-for-triage` | `orchestrator`, `human` | 否 | 有界长轮询等待进入 Triage 或仲裁 |
+| `export_md` | `export-md` | `orchestrator`, `human` | 否 | 导出 Markdown 审校摘要 |
+| `human_override` | `human-override` | `human` | 是 | 强制 `+1` 放行或 `-1` 打回 |
+| `reviewer_skip` | `reviewer-skip` | `human` | 是 | 跳过卡死审校节点并重算 Quorum |
+| `close_change` | `close-change` | `human` | 是 | 清理对应引用与 Worktree 并关闭 Change |
+| `gc` | `gc` | `human` | 是 | 回收孤儿 Worktree 目录 |
+
+## 边界与限制
+
+- 所有标记 `HumanOnly` 的操作只允许在交互式 CLI 或带 Token 的 Web 界面触发，MCP 通道一律拦截。
+- `executor` 仅可访问 `list_changes`、`upload_patchset` 与 `get_todo_fix`，无法读取原始评论或投票。
