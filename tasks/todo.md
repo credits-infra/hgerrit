@@ -125,18 +125,18 @@
 ### Task 2.4: Implement triage guardrails, `Human-Override`, and export/cleanup (`internal/core`)
 **Description:** Implement `GetTriageInbox`, `TriageThread` (`DISPUTE` evidence + `-2` veto lock), `FinalizeTriage`, `HumanOverride`, `ExportMarkdown`, `CloseChange`, and `GC`, syncing `docs/architecture.md`.
 **Acceptance criteria:**
-- [ ] `DISPUTE` requires `evidence`; `>= 2` distinct `-2` votes block `WONTFIX` and trigger `NEEDS_HUMAN`
-- [ ] `round >= max_rounds` with remaining fixes triggers `NEEDS_HUMAN`
-- [ ] `HumanOverride` `+1`/`-1` requires `description`, logs audit entry, and advances to `LGTM` or `EXECUTOR_FIXING`
+- [x] `DISPUTE` requires `evidence`; `>= 2` distinct `-2` votes block `WONTFIX` and trigger `NEEDS_HUMAN`
+- [x] `round >= max_rounds` with remaining fixes triggers `NEEDS_HUMAN`
+- [x] `HumanOverride` `+1`/`-1` requires `description`, logs audit entry, and advances to `LGTM` or `EXECUTOR_FIXING`
 **Verification:**
-- [ ] `go test -race -v ./internal/core/...`
+- [x] `go test -race -v ./internal/core/...`
 **Dependencies:** Task 2.3
 **Files likely touched:** `internal/core/triage.go`, `internal/core/override.go`, `internal/core/triage_override_test.go`, `docs/architecture.md`
 **Estimated scope:** Medium (4 files)
 
 ### Checkpoint 2: Core Engine
-- [ ] `go test -race ./... && go vet ./...` passes
-- [ ] `docs/` passes `document-style-guard` check
+- [x] `go test -race ./... && go vet ./...` passes
+- [x] `docs/` passes `document-style-guard` check
 
 ---
 

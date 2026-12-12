@@ -94,6 +94,8 @@ INIT ──► VERIFYING ──(失败: Verified -1)──► EXECUTOR_FIXING
 - **漏投票保护**：`driver: "exec"` 子进程即使以退出码 `0` 结束，若未落库对应的 `Code-Review` 投票，运行状态依然标记为 `FAILED`。
 - **Reviewer 视野与举证**：`GetInbox` 根据 `reviewer_mutual_visibility` 决定同轮评论是否互看；Reviewer 回复 `DISPUTED` 状态线程时必须附带可复现失败输入反例（`counterexample`）。
 - **Quorum 与防掉队**：有效投票数达到 `quorum` 或全部未跳过审校者均已投票时，状态自动流转至 `CODE_ORCHESTRATOR_TRIAGE`；`SkipReviewer` 可踢出卡死节点重新触发判定。
+- **Triage 防死循环护栏**：Orchestrator 裁决 `DISPUTE` 时必须附带 `evidence`；存在 2 名及以上审校者打出 `-2` 时系统禁止标记 `WONTFIX`；超过 `max_rounds` 仍未收敛自动切入 `NEEDS_HUMAN`。
+- **Human-Override 终极仲裁**：人工 `+1` 强制放行并写入审计日志推进至 `LGTM`，`-1` 强制打回并将 `description` 作为 `P0` 任务写入 `todo_fixes`。`ExportMarkdown`、`CloseChange` 与 `GC` 负责汇总导出和资源回收。
 
 ## V1 边界与已知局限
 
