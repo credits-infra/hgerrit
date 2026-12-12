@@ -45,11 +45,11 @@
 ### Task 1.2: Implement Git plumbing wrapper and lossless snapshot (`internal/gitx`)
 **Description:** Implement `internal/gitx` core client (`git >= 2.20` check, `--git-common-dir` resolution, sanitized env) and lossless index snapshot via `GIT_INDEX_FILE`, syncing `docs/architecture.md`.
 **Acceptance criteria:**
-- [ ] Rejects git `< 2.20` and resolves identical `GitCommonDir` across worktrees
-- [ ] `CaptureSnapshot` includes staged/unstaged/untracked files, honors `.gitignore`, and leaves host index and `git status` untouched
-- [ ] `docs/architecture.md` updated with Git storage and snapshot details
+- [x] Rejects git `< 2.20` and resolves identical `GitCommonDir` across worktrees
+- [x] `CaptureSnapshot` includes staged/unstaged/untracked files, honors `.gitignore`, and leaves host index and `git status` untouched
+- [x] `docs/architecture.md` updated with Git storage and snapshot details
 **Verification:**
-- [ ] `go test -race -v ./internal/gitx/...`
+- [x] `go test -race -v ./internal/gitx/...`
 **Dependencies:** Task 0.2
 **Files likely touched:** `internal/gitx/git.go`, `internal/gitx/snapshot.go`, `internal/gitx/git_test.go`, `docs/architecture.md`
 **Estimated scope:** Medium (4 files)

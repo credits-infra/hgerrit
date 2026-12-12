@@ -43,6 +43,18 @@ cmd/hgerrit
 
 在多 Worktree 协作场景下，上述路径通过 `--git-common-dir` 统一收口到主仓库公共目录，确保跨目录调用指向同一份状态库。
 
+## Git 底层封装与无损快照
+
+`internal/gitx` 通过 `os/exec` 调用宿主机 `git`（启动时校验版本 `>= 2.20`），所有命令统一注入 `LC_ALL=C`、`GIT_PAGER=cat`、`GIT_TERMINAL_PROMPT=0` 并携带 `-c core.quotepath=false -c diff.external=`，消除本地别名或自定义分页器对机读输出的干扰。
+
+每次采集 Patchset 快照时，引擎执行以下无损流程：
+
+1. 将基线提交写入 `refs/hgerrit/<change-id>/base`，避免在 `refs/heads/*` 下产生额外分支。
+2. 复制宿主真实 `.git/index` 到临时索引文件，通过 `GIT_INDEX_FILE` 环境变量运行 `git add -A` 与 `git write-tree`，完整保留 `.gitignore` 规则。
+3. 使用 `git commit-tree` 生成指向基线的快照提交，并更新 `refs/hgerrit/<change-id>/ps<N>`。
+
+这一机制把工作区与暂存区拍照放进临时索引文件里完成，宿主的 `.git/index` 与 `git status` 输出保持原封不动。
+
 ## V1 边界与已知局限
 
 1. **单仓库本地生命周期**：审校历史、日志与自定义 Git Refs 全部绑定在本地 `.git/hgerrit/` 目录内，V1 不提供跨机器同步或远端 Gerrit 服务端协议兼容。
