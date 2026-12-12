@@ -69,18 +69,18 @@
 ### Task 1.4: Implement SQLite WAL store with `BEGIN IMMEDIATE` (`internal/store`)
 **Description:** Add `modernc.org/sqlite`, initialize schema with `WAL`/`busy_timeout=5000`/`foreign_keys=ON`, implement `WithImmediateTx` and CRUD + table snapshots, syncing `docs/architecture.md`.
 **Acceptance criteria:**
-- [ ] Pragmas verified at runtime (`wal`, `5000`, `foreign_keys=1`)
-- [ ] Concurrent goroutine writes via `WithImmediateTx` complete without `SQLITE_BUSY`
-- [ ] `docs/architecture.md` documents schema and transaction semantics
+- [x] Pragmas verified at runtime (`wal`, `5000`, `foreign_keys=1`)
+- [x] Concurrent goroutine writes via `WithImmediateTx` complete without `SQLITE_BUSY`
+- [x] `docs/architecture.md` documents schema and transaction semantics
 **Verification:**
-- [ ] `go test -race -v ./internal/store/...`
+- [x] `go test -race -v ./internal/store/...`
 **Dependencies:** Task 0.2
 **Files likely touched:** `go.mod`, `go.sum`, `internal/store/db.go`, `internal/store/repo.go`, `internal/store/store_test.go`, `docs/architecture.md`
 **Estimated scope:** Medium (4-6 files)
 
 ### Checkpoint 1: Foundation
-- [ ] `go test -race ./... && go vet ./...` passes
-- [ ] `docs/` passes `document-style-guard` check
+- [x] `go test -race ./... && go vet ./...` passes
+- [x] `docs/` passes `document-style-guard` check
 
 ---
 

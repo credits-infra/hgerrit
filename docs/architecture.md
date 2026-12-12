@@ -61,6 +61,18 @@ cmd/hgerrit
 - **噪音过滤与 Interdiff**：`DiffStat`、`FileDiff` 与 `FullDiff` 均附带 `--no-ext-diff` 及配置项 `diff_exclude` 对应的 `:(exclude)` 路径匹配规则。增量复审时对比 `ps(N-1)` 与 `psN` 得到 Interdiff。
 - **生命周期清理**：`CloseChange` 删除对应 Change 的全部 Worktree 与 `refs/hgerrit/<change-id>/*` 引用；`GC` 扫描并清理已关闭或失去关联的孤儿 Worktree。
 
+## SQLite 状态持久化
+
+`internal/store` 使用 `modernc.org/sqlite` 将全部状态保存在 `<git-common-dir>/hgerrit/state.db`，连接初始化强制开启并校验以下参数：
+
+- `PRAGMA journal_mode = WAL`
+- `PRAGMA busy_timeout = 5000`
+- `PRAGMA foreign_keys = ON`
+
+所有写操作通过 `WithImmediateTx` 持有独立 `*sql.Conn` 显式执行 `BEGIN IMMEDIATE`，使写锁在事务起始阶段立即排队获取，防止多个审校进程并发写入时出现升级死锁。
+
+核心数据表分为 8 张：`changes`、`patchsets`、`threads`、`thread_replies`、`votes`、`todo_fixes`、`reviewer_runs`、`audit_logs`，通过外键与唯一约束保证状态一致性。
+
 ## V1 边界与已知局限
 
 1. **单仓库本地生命周期**：审校历史、日志与自定义 Git Refs 全部绑定在本地 `.git/hgerrit/` 目录内，V1 不提供跨机器同步或远端 Gerrit 服务端协议兼容。

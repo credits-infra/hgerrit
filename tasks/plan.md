@@ -35,8 +35,8 @@ cmd/hgerrit
 - [x] Task 1.1: 实现配置加载器 `internal/config` 与 `docs/configuration.md`（可与 1.2/1.4 并行）
 - [x] Task 1.2: 实现 Git Plumbing 封装与无损快照 `internal/gitx`，同步 `docs/architecture.md`
 - [x] Task 1.3: 实现只读 Worktree、Diff/Interdiff 与清理逻辑 `internal/gitx`，同步 `docs/architecture.md`
-- [ ] Task 1.4: 实现 SQLite WAL 持久化与 `BEGIN IMMEDIATE` 事务 `internal/store`，同步 `docs/architecture.md`
-- [ ] Checkpoint 1: `go test -race ./... && go vet ./...` 全通过
+- [x] Task 1.4: 实现 SQLite WAL 持久化与 `BEGIN IMMEDIATE` 事务 `internal/store`，同步 `docs/architecture.md`
+- [x] Checkpoint 1: `go test -race ./... && go vet ./...` 全通过
 
 ### Phase 2: Process Scheduler & Core State Machine (`runner`, `core`)
 - [ ] Task 2.1: 实现子进程双路日志与 100ms 批量 SSE Broker `internal/runner`，同步 `docs/configuration.md`
