@@ -101,11 +101,11 @@
 ### Task 2.2: Implement change lifecycle, `upload_patchset`, and `Verified` gate (`internal/core`)
 **Description:** Implement `CreateChange`, idempotent `UploadPatchset`, `Verified` sequential execution, `exec`/`subagent` dispatch, and Executor-isolated `GetTodoFix`, syncing `docs/architecture.md`.
 **Acceptance criteria:**
-- [ ] `Verified` failure transitions to `EXECUTOR_FIXING` with `Verified -1` and P0 `todo_fixes` without launching reviewers
-- [ ] `Verified` pass transitions to `IN_REVIEW`, launches `exec` reviewers, returns `PendingSubagents`
-- [ ] `GetTodoFix` exposes zero raw reviewer threads
+- [x] `Verified` failure transitions to `EXECUTOR_FIXING` with `Verified -1` and P0 `todo_fixes` without launching reviewers
+- [x] `Verified` pass transitions to `IN_REVIEW`, launches `exec` reviewers, returns `PendingSubagents`
+- [x] `GetTodoFix` exposes zero raw reviewer threads
 **Verification:**
-- [ ] `go test -race -v ./internal/core/...`
+- [x] `go test -race -v ./internal/core/...`
 **Dependencies:** Tasks 1.1, 1.3, 1.4, 2.1
 **Files likely touched:** `internal/core/types.go`, `internal/core/engine.go`, `internal/core/upload_test.go`, `docs/architecture.md`
 **Estimated scope:** Medium (4 files)

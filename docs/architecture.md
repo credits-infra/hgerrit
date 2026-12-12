@@ -73,6 +73,26 @@ cmd/hgerrit
 
 核心数据表分为 8 张：`changes`、`patchsets`、`threads`、`thread_replies`、`votes`、`todo_fixes`、`reviewer_runs`、`audit_logs`，通过外键与唯一约束保证状态一致性。
 
+## 核心状态机与视图隔离
+
+`internal/core` 围绕 Patchset 快照维护 8 个主状态，确保校验未通过的改动在本地立即回流，不向审校模型派发任务：
+
+```text
+INIT ──► VERIFYING ──(失败: Verified -1)──► EXECUTOR_FIXING
+             │                                     ▲
+       (通过: Verified +1)                         │ (有 ACCEPT / 人工 -1)
+             ▼                                     │
+         IN_REVIEW ──(达到 Quorum)──► CODE_ORCHESTRATOR_TRIAGE
+                                            │
+                             ┌──────────────┴──────────────┐
+                             ▼                             ▼
+                           LGTM                       NEEDS_HUMAN
+```
+
+- **幂等重传**：在 `VERIFYING` 或 `IN_REVIEW` 状态下再次调用 `upload_patchset`，若工作区 Tree SHA 未变，直接返回既有结果，避免重复拉起审校子进程。
+- **Executor 视野隔离**：`GetTodoFix` 仅返回经 Orchestrator 裁决或 `Verified` 生成的 `todo_fixes` 清单，屏蔽 Reviewer 原始行级评论。
+- **漏投票保护**：`driver: "exec"` 子进程即使以退出码 `0` 结束，若未落库对应的 `Code-Review` 投票，运行状态依然标记为 `FAILED`。
+
 ## V1 边界与已知局限
 
 1. **单仓库本地生命周期**：审校历史、日志与自定义 Git Refs 全部绑定在本地 `.git/hgerrit/` 目录内，V1 不提供跨机器同步或远端 Gerrit 服务端协议兼容。
