@@ -17,11 +17,11 @@
 ### Task 0.2: Install Go toolchain (`linux-arm64`) and initialize Go scaffold
 **Description:** Install official stable Go for `linux-arm64` into `~/.local/go`, configure sandbox-visible Go cache/mod paths, initialize `go.mod`, update `.gitignore`, and add minimal `cmd/hgerrit/main.go`.
 **Acceptance criteria:**
-- [ ] `go version` succeeds inside sandbox on `linux/arm64`
-- [ ] `go.mod` uses `github.com/endcredits/hgerrit` and `go build ./...` succeeds
-- [ ] `.gitignore` ignores `/hgerrit`, `*.out`, `*.test` while keeping `PRD.md`
+- [x] `go version` succeeds inside sandbox on `linux/arm64`
+- [x] `go.mod` uses `github.com/endcredits/hgerrit` and `go build ./...` succeeds
+- [x] `.gitignore` ignores `/hgerrit`, `*.out`, `*.test` while keeping `PRD.md`
 **Verification:**
-- [ ] `go build ./... && go test ./... && go vet ./...`
+- [x] `go build ./... && go test ./... && go vet ./...`
 **Dependencies:** Task 0.1
 **Files likely touched:** `go.mod`, `.gitignore`, `cmd/hgerrit/main.go`
 **Estimated scope:** Small (3 files)

@@ -29,7 +29,7 @@ cmd/hgerrit
 
 ### Phase 0: Environment Setup, Plan Persistence & Scaffold
 - [x] Task 0.1: 落盘 `tasks/plan.md`、`tasks/todo.md` 与初始 `docs/architecture.md`
-- [ ] Task 0.2: 安装 `linux-arm64` Go 工具链并初始化 Go Module 与项目脚手架
+- [x] Task 0.2: 安装 `linux-arm64` Go 工具链并初始化 Go Module 与项目脚手架
 
 ### Phase 1: Foundation Layer (`config`, `gitx`, `store`)
 - [ ] Task 1.1: 实现配置加载器 `internal/config` 与 `docs/configuration.md`（可与 1.2/1.4 并行）

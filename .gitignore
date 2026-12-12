@@ -1,2 +1,7 @@
 # ignore early design
 PRD.md
+
+# build artifacts & test binaries
+/hgerrit
+*.out
+*.test
