@@ -33,6 +33,17 @@
 - **动态工具裁剪**：`tools/list` 仅暴露当前 `--role` 获准调用且非 `HumanOnly` 的 Action。
 - **有界长轮询**：`wait_for_triage` 默认等待 `90` 秒；若调用参数携带 `_meta.progressToken`，期间投票数变化时持续发送 `notifications/progress`；到达可裁决状态立即返回 `TriageInbox`，超时则安全返回 `ready: false` 与 `next_poll_hint`。
 
+## CLI 通道与终端护栏
+
+CLI 自动把注册表内的全部 Action 挂载为 kebab-case 子命令，支持全局 `--json`、`--role` 与 `--actor` 参数，并附带以下专用命令：
+
+- `hgerrit logs <change-id> <actor> [--patchset N]`：直接输出 `.git/hgerrit/logs/` 下的原始运行日志。
+- `hgerrit reviewer skip --change-id <id> --actor <name>`：`reviewer-skip` 的快捷别名。
+- `hgerrit export --md --change-id <id>`：`export-md` 的快捷别名。
+- `hgerrit ui [--change <id>] [--watch] [--port N]`：拉起本地按需仲裁或实时围观界面。
+
+执行任何 `HumanOnly` 命令时，`HumanGuard` 会拦截带有 `HGERRIT_AGENT` 环境变量的调用，调用 `golang.org/x/term` 校验标准输入为真实交互式终端（`isatty`），并在二次确认后放行。
+
 ## 边界与限制
 
 - 所有标记 `HumanOnly` 的操作只允许在交互式 CLI 或带 Token 的 Web 界面触发，MCP 通道一律拦截。

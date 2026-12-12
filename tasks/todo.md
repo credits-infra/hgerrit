@@ -169,11 +169,11 @@
 ### Task 3.3: Implement CLI connector and `HumanOnly` terminal guard (`internal/cli`, `cmd/hgerrit`)
 **Description:** Add `golang.org/x/term`, auto-mount registry actions as kebab-case subcommands with `--json`, `logs`, `reviewer skip`, `export --md`, `HumanGuard`, and wire `cmd/hgerrit/main.go`, syncing `docs/cli-and-mcp.md`.
 **Acceptance criteria:**
-- [ ] All registry actions are callable via CLI with `--json`
-- [ ] `HumanOnly` commands reject `HGERRIT_AGENT` env and non-TTY stdin, requiring confirmation
-- [ ] `hgerrit logs <change-id> <actor>` reads raw execution logs
+- [x] All registry actions are callable via CLI with `--json`
+- [x] `HumanOnly` commands reject `HGERRIT_AGENT` env and non-TTY stdin, requiring confirmation
+- [x] `hgerrit logs <change-id> <actor>` reads raw execution logs
 **Verification:**
-- [ ] `go test -race -v ./internal/cli/... && go build ./...`
+- [x] `go test -race -v ./internal/cli/... && go build ./...`
 **Dependencies:** Task 3.1
 **Files likely touched:** `go.mod`, `go.sum`, `internal/cli/cli.go`, `internal/cli/human_guard.go`, `internal/cli/cli_test.go`, `cmd/hgerrit/main.go`, `docs/cli-and-mcp.md`
 **Estimated scope:** Medium (5 files)
