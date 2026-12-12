@@ -33,11 +33,11 @@
 ### Task 1.1: Implement config loader (`internal/config`) and `docs/configuration.md`
 **Description:** Add `gopkg.in/yaml.v3`, implement YAML config loading, defaults, validation, template rendering, unit tests, and `docs/configuration.md`.
 **Acceptance criteria:**
-- [ ] Precedence `<gitCommonDir>/hgerrit/config.yaml` > `<repoRoot>/.hgerrit.yaml` > defaults
-- [ ] Validates `quorum >= 1`, `max_rounds >= 1`, unique `actor`, valid `driver`
-- [ ] `docs/configuration.md` documents all fields and passes style guard
+- [x] Precedence `<gitCommonDir>/hgerrit/config.yaml` > `<repoRoot>/.hgerrit.yaml` > defaults
+- [x] Validates `quorum >= 1`, `max_rounds >= 1`, unique `actor`, valid `driver`
+- [x] `docs/configuration.md` documents all fields and passes style guard
 **Verification:**
-- [ ] `go test -race -v ./internal/config/...`
+- [x] `go test -race -v ./internal/config/...`
 **Dependencies:** Task 0.2
 **Files likely touched:** `go.mod`, `go.sum`, `internal/config/config.go`, `internal/config/config_test.go`, `docs/configuration.md`
 **Estimated scope:** Small (3-5 files)
