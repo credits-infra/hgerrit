@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -213,5 +214,51 @@ func TestWatchModeStaysAliveAndStreamsSSE(t *testing.T) {
 	case <-srv.Done():
 		t.Fatal("watch mode server should stay alive after override")
 	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestEmbeddedOfflineAssetsAndNoExternalCDN(t *testing.T) {
+	eng, _ := setupTestWebEngine(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srv, err := NewServer(eng, Options{ChangeID: "chg-demo", Watch: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	url, err := srv.Start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseURL := strings.Split(url, "/?")[0]
+
+	// Verify GET / serves offline HTML with no external http:// or https:// script/link refs.
+	resp, err := http.Get(baseURL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	htmlBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /, got %d", resp.StatusCode)
+	}
+	html := string(htmlBytes)
+	if !strings.Contains(html, "/assets/diff2html.min.js") || !strings.Contains(html, "/assets/diff2html.min.css") {
+		t.Fatal("expected offline diff2html asset references in index.html")
+	}
+	if strings.Contains(html, "http://") || strings.Contains(html, "https://") {
+		t.Fatal("index.html must not contain external http:// or https:// URLs")
+	}
+
+	for _, asset := range []string{"/assets/diff2html.min.css", "/assets/diff2html.min.js"} {
+		aResp, err := http.Get(baseURL + asset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(aResp.Body)
+		aResp.Body.Close()
+		if aResp.StatusCode != http.StatusOK || len(body) == 0 {
+			t.Fatalf("expected non-empty 200 for %s, got status=%d len=%d", asset, aResp.StatusCode, len(body))
+		}
 	}
 }

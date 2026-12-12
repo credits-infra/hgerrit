@@ -25,11 +25,11 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if s.uiFS != nil {
-		s.uiFS.ServeHTTP(w, r)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if len(s.indexHTML) > 0 {
+		_, _ = w.Write(s.indexHTML)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = fmt.Fprint(w, "<!doctype html><html><body><h1>hgerrit</h1></body></html>")
 }
 

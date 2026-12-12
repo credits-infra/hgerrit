@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/endcredits/hgerrit/internal/config"
 	"github.com/endcredits/hgerrit/internal/core"
@@ -158,5 +159,27 @@ func TestHumanGuardBlocksAgentEnvAndNonTTY(t *testing.T) {
 	}
 	if updated.State != core.StateLGTM {
 		t.Fatalf("expected LGTM, got %s", updated.State)
+	}
+}
+
+func TestCLIUICommandLaunchesAndExitsOnCancel(t *testing.T) {
+	t.Setenv("HGERRIT_NO_BROWSER", "1")
+	app, outBuf, _, _ := setupTestCLI(t, nil)
+	ctx := context.Background()
+
+	if err := app.Run(ctx, []string{"--role", "orchestrator", "create-change", "--title", "UI launch", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var ch store.Change
+	_ = json.Unmarshal(outBuf.Bytes(), &ch)
+	outBuf.Reset()
+
+	uiCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+	if err := app.Run(uiCtx, []string{"ui", "--change", ch.ID, "--watch"}); err != nil {
+		t.Fatalf("ui command failed: %v", err)
+	}
+	if !strings.Contains(outBuf.String(), "?change="+ch.ID+"&token=") {
+		t.Fatalf("expected tokenized UI URL in stdout, got %q", outBuf.String())
 	}
 }

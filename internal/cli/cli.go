@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/endcredits/hgerrit/internal/core"
 	"github.com/endcredits/hgerrit/internal/mcp"
 	"github.com/endcredits/hgerrit/internal/runner"
+	"github.com/endcredits/hgerrit/internal/web"
 )
 
 // UILauncher starts the local arbitration or watch Web UI.
@@ -34,7 +37,7 @@ type App struct {
 
 // NewApp constructs a CLI App from an initialized Engine.
 func NewApp(eng *core.Engine, in io.Reader, out, errOut io.Writer) *App {
-	return &App{
+	app := &App{
 		Engine:   eng,
 		Registry: actions.NewRegistry(eng),
 		In:       in,
@@ -42,6 +45,48 @@ func NewApp(eng *core.Engine, in io.Reader, out, errOut io.Writer) *App {
 		ErrOut:   errOut,
 		Guard:    DefaultHumanGuard(),
 	}
+	app.UILauncher = app.defaultLaunchUI
+	return app
+}
+
+func (a *App) defaultLaunchUI(ctx context.Context, eng *core.Engine, changeID string, watch bool, port int) error {
+	srv, err := web.NewServer(eng, web.Options{
+		ChangeID: changeID,
+		Watch:    watch,
+		Port:     port,
+	})
+	if err != nil {
+		return err
+	}
+	url, err := srv.Start(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(a.Out, "hgerrit UI listening at: %s\n", url)
+
+	if os.Getenv("HGERRIT_NO_BROWSER") != "1" {
+		openBrowser(url)
+	}
+
+	select {
+	case <-srv.Done():
+		return nil
+	case <-ctx.Done():
+		_ = srv.Shutdown(context.Background())
+		<-srv.Done()
+		return nil
+	}
+}
+
+func openBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	_ = cmd.Start()
 }
 
 // Run parses global flags and dispatches subcommands or auto-mounted registry actions.

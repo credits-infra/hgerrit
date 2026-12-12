@@ -24,14 +24,15 @@ type Options struct {
 
 // Server serves the local arbitration and watch Web UI over HTTP + SSE.
 type Server struct {
-	engine   *core.Engine
-	opts     Options
-	token    string
-	httpSrv  *http.Server
-	listener net.Listener
-	doneCh   chan struct{}
-	stopOnce sync.Once
-	uiFS     http.Handler
+	engine    *core.Engine
+	opts      Options
+	token     string
+	httpSrv   *http.Server
+	listener  net.Listener
+	doneCh    chan struct{}
+	stopOnce  sync.Once
+	indexHTML []byte
+	uiFS      http.Handler
 }
 
 // NewServer constructs a Web server with a 32-byte cryptographic random token.
@@ -40,11 +41,14 @@ func NewServer(eng *core.Engine, opts Options) (*Server, error) {
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, fmt.Errorf("generate web token: %w", err)
 	}
+	indexHTML, assetHandler := newAssetsHandler()
 	s := &Server{
-		engine: eng,
-		opts:   opts,
-		token:  hex.EncodeToString(raw[:]),
-		doneCh: make(chan struct{}),
+		engine:    eng,
+		opts:      opts,
+		token:     hex.EncodeToString(raw[:]),
+		doneCh:    make(chan struct{}),
+		indexHTML: indexHTML,
+		uiFS:      assetHandler,
 	}
 	s.httpSrv = &http.Server{
 		Handler:           s.routes(),

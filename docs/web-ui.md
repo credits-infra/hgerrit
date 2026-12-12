@@ -26,6 +26,14 @@
 | `/api/changes/{id}/override` | `POST` | 校验 Token 后执行 `Human-Override`（`+1` / `-1`） |
 | `/api/changes/{id}/reviewer-skip` | `POST` | 校验 Token 后跳过指定审校节点 |
 
+## 界面视图与状态折叠
+
+前端单文件页面与离线 `diff2html` 资源通过 `//go:embed` 打入二进制，无外部 CDN 请求：
+
+- **顶部栏与投票矩阵**：支持任意 Patchset 切换（`Base` / `PS1` / `PS2`），展示 `Verified`、`Code-Review` 与 `Human-Override` 分数矩阵及卡死节点跳过按钮。
+- **执行日志折叠**：`RUNNING` 状态默认展开实时 SSE 日志流；`DONE` 状态自动折叠为紧凑卡片并在右侧保留 `Raw Log` 原生 `<details>` 开关（`verified` 折叠为单行摘要）；`FAILED` 状态保持红框展开并自动聚焦末尾 30 行。
+- **行级讨论与人工仲裁栏**：`Unresolved`（`OPEN`、`DISPUTED`）默认展开，`Resolved`（`RESOLVED`、`WONTFIX`）默认收起；底部仲裁栏校验必填 `description` 并通过原生 `<dialog>` 二次确认后提交。
+
 ## 边界与限制
 
 - Web 服务仅监听本地回环地址 `127.0.0.1`，不向局域网或公网暴露访问端口。

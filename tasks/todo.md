@@ -212,11 +212,11 @@
 ### Task 4.2: Embed offline single-file Web UI (`internal/web`, `internal/cli`)
 **Description:** Query Ant Design tokens and Modern Web Guidance, vendor offline `diff2html`, build `//go:embed` single-file `index.html`, wire `hgerrit ui`, and sync `docs/web-ui.md`.
 **Acceptance criteria:**
-- [ ] Zero external `http://`/`https://` `<script>` or `<link>` references in `index.html`
-- [ ] Implements Patchset switcher, Votes Matrix, inline diff + threads, log status folding (`RUNNING`/`DONE`/`FAILED`), and `Human-Override` bar
-- [ ] `hgerrit ui` starts server, outputs `?token=` URL, and respects `HGERRIT_NO_BROWSER=1`
+- [x] Zero external `http://`/`https://` `<script>` or `<link>` references in `index.html`
+- [x] Implements Patchset switcher, Votes Matrix, inline diff + threads, log status folding (`RUNNING`/`DONE`/`FAILED`), and `Human-Override` bar
+- [x] `hgerrit ui` starts server, outputs `?token=` URL, and respects `HGERRIT_NO_BROWSER=1`
 **Verification:**
-- [ ] `go test -race -v ./internal/web/... ./internal/cli/... && go build ./...`
+- [x] `go test -race -v ./internal/web/... ./internal/cli/... && go build ./...`
 **Dependencies:** Tasks 3.3, 4.1
 **Files likely touched:** `internal/web/embed.go`, `internal/web/assets/index.html`, `internal/web/assets/diff2html.min.css`, `internal/web/assets/diff2html.min.js`, `internal/cli/cli.go`, `docs/web-ui.md`
 **Estimated scope:** Medium (5-6 files)
