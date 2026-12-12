@@ -224,17 +224,17 @@
 ### Task 4.3: End-to-end integration tests (`internal/e2e_test.go`) and `README.md`
 **Description:** Add full multi-round and veto-lock E2E tests plus concise `README.md` linking all `docs/`.
 **Acceptance criteria:**
-- [ ] E2E covers verified fail/fix -> multi-reviewer -> triage -> LGTM and 2x `-2` -> `NEEDS_HUMAN` -> Web UI override
-- [ ] `README.md` and `docs/*.md` pass `document-style-guard` check
-- [ ] Full binary builds cleanly and all commits use `-s` + `Model:`/`Harness:` trailers
+- [x] E2E covers verified fail/fix -> multi-reviewer -> triage -> LGTM and 2x `-2` -> `NEEDS_HUMAN` -> Web UI override
+- [x] `README.md` and `docs/*.md` pass `document-style-guard` check
+- [x] Full binary builds cleanly and all commits use `-s` + `Model:`/`Harness:` trailers
 **Verification:**
-- [ ] `go test -race ./... && go vet ./... && go build -o /tmp/hgerrit ./cmd/hgerrit`
+- [x] `go test -race ./... && go vet ./... && go build -o /tmp/hgerrit ./cmd/hgerrit`
 **Dependencies:** Tasks 3.4, 4.2
 **Files likely touched:** `internal/e2e_test.go`, `README.md`, `tasks/todo.md`
 **Estimated scope:** Small (3 files)
 
 ### Checkpoint 4: Final Release Readiness
-- [ ] `go test -race ./...` passes
-- [ ] `go vet ./...` passes
-- [ ] `document-style-guard` grep check returns empty across `docs/` and `README.md`
-- [ ] `git log` confirms every commit has `Signed-off-by:`, `Model:`, and `Harness:`
+- [x] `go test -race ./...` passes
+- [x] `go vet ./...` passes
+- [x] `document-style-guard` grep check returns empty across `docs/` and `README.md`
+- [x] `git log` confirms every commit has `Signed-off-by:`, `Model:`, and `Harness:`
