@@ -200,11 +200,11 @@
 ### Task 4.1: Implement Web HTTP/SSE server with 32-byte token auth (`internal/web`) and `docs/web-ui.md`
 **Description:** Build ephemeral localhost HTTP/SSE server with 32-byte `crypto/rand` token protection on write endpoints and arbitration auto-shutdown vs `--watch`, creating `docs/web-ui.md`.
 **Acceptance criteria:**
-- [ ] Write routes return `401` on missing/invalid token and `200` on valid token
-- [ ] Arbitration mode shuts down server after `Human-Override`; `--watch` keeps SSE alive
-- [ ] `docs/web-ui.md` documents endpoints, token mechanism, and modes
+- [x] Write routes return `401` on missing/invalid token and `200` on valid token
+- [x] Arbitration mode shuts down server after `Human-Override`; `--watch` keeps SSE alive
+- [x] `docs/web-ui.md` documents endpoints, token mechanism, and modes
 **Verification:**
-- [ ] `go test -race -v ./internal/web/...`
+- [x] `go test -race -v ./internal/web/...`
 **Dependencies:** Task 2.4
 **Files likely touched:** `internal/web/server.go`, `internal/web/handlers.go`, `internal/web/server_test.go`, `docs/web-ui.md`
 **Estimated scope:** Medium (4 files)

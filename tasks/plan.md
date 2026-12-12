@@ -53,7 +53,7 @@ cmd/hgerrit
 - [x] Checkpoint 3: `go test -race ./... && go vet ./...` 全通过
 
 ### Phase 4: Lightweight On-Demand Web UI & Final E2E
-- [ ] Task 4.1: 实现本地 HTTP/SSE 服务与 32 字节随机 Token 鉴权 `internal/web`，创建 `docs/web-ui.md`
+- [x] Task 4.1: 实现本地 HTTP/SSE 服务与 32 字节随机 Token 鉴权 `internal/web`，创建 `docs/web-ui.md`
 - [ ] Task 4.2: 实现 `//go:embed` 单文件离线前端（Ant Design Tokens + Modern Web + 离线 `diff2html`）并对接 `hgerrit ui`，同步 `docs/web-ui.md`
 - [ ] Task 4.3: 编写端到端集成测试 `internal/e2e_test.go` 与精简 `README.md`
 - [ ] Checkpoint 4: 全量 `-race` 测试、`go vet`、二进制构建与 `document-style-guard` 检查通过
