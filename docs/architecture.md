@@ -1,31 +1,31 @@
 # `hgerrit` 系统架构设计
 
-`hgerrit` 是一个直接在本地 Git 仓库 `.git/hgerrit/` 目录内运行的代码评审引擎。它围绕唯一的核心状态引擎 `internal/core` 和统一的 Action 注册表 `internal/actions` 构建，提供 Patchset 无损快照、Interdiff 对比、双轴投票与人工最终决定功能。日常运行时，你可以把自动化评审放在后台执行；如果 Reviewers 在给定轮次内无法达成一致，或者出现多个 `-2` 否决意见，系统会切入等待人工处理状态，由你打开本地 Web 界面查看差异并做出决定。
+`hgerrit` 是一个直接在本地 Git 仓库 `.git/hgerrit/` 目录内运行的代码评审引擎。它围绕核心状态引擎 `internal/core` 和统一注册表 `internal/actions` 构建，在用户级常驻 Daemon 中提供 Patchset 无损快照、Interdiff 对比、双轴投票、Streamable HTTP MCP 服务与多仓库 Web 界面。自动化评审会在后台运行；如果 Reviewers 在给定轮次内无法达成一致，或者出现多个 `-2` 否决意见，系统会切入等待人工处理状态，由你打开本地 Web 界面查看差异并做出决定。
 
-## 模块分层与运行时路径
+## 模块分层与通信路径
 
-整个系统编译为单一二进制文件 `hgerrit`，按运行方式分为“常驻 Daemon + 客户端转发”和“`--standalone` 本地直连”两条入口，共用同一套底层引擎：
+整个系统编译为单一二进制文件 `hgerrit`，CLI 通过 UDS 与常驻 Daemon 通信，Agent 通过 Daemon 暴露的 Streamable HTTP MCP 接口接入，二者共用同一套底层引擎：
 
 ```text
 cmd/hgerrit
-  ├── internal/cli            # CLI 入口（支持 UDS 客户端转发、--standalone 直连与终端人工校验）
-  ├── internal/mcp            # MCP STDIO 通道（UDS Proxy 转发与 --standalone 本地直连服务）
-  ├── internal/daemon         # 用户级常驻服务（RepoEngine 池、单写者锁、UDS RPC、全局事件中心）
-  │     ├── internal/web      # 本地 HTTP + SSE 服务与内嵌单文件前端页面
-  │     └── internal/actions  # 统一注册表（由 Struct Tag 生成 MCP Schema、CLI 参数与角色权限）
-  │           └── internal/core     # 状态机、双轴投票、防循环规则与信息隔离
-  │                 ├── internal/config # YAML 配置加载与模板替换
-  │                 ├── internal/gitx   # Git 底层命令封装、临时索引快照与只读 Worktree
-  │                 ├── internal/store  # SQLite WAL 持久化与 BEGIN IMMEDIATE 事务
-  │                 └── internal/runner # 子进程日志双路写入与 100 ms 批量 SSE 广播
-  └── internal/parity         # CLI 与 MCP 双通道契约及一致性测试
+  └── internal/cli            # CLI 客户端（通过 UDS 连接 Daemon，未启动时自动后台启动）
+        └── internal/daemon   # 用户级常驻服务（RepoEngine 池、单写者锁、UDS RPC、全局事件中心）
+              ├── internal/mcp      # Streamable HTTP MCP 服务（/mcp/{role}/{actor}，按 cwd 路由仓库）
+              ├── internal/web      # 本地 HTTP + SSE 服务与内嵌单文件前端页面
+              └── internal/actions  # 统一注册表（由 Struct Tag 生成 MCP Schema、CLI 参数与角色权限）
+                    └── internal/core     # 状态机、双轴投票、防循环规则与信息隔离
+                          ├── internal/config # YAML 配置加载、Actor 校验与模板替换
+                          ├── internal/gitx   # Git 底层命令封装、临时索引快照与只读 Worktree
+                          ├── internal/store  # SQLite WAL 持久化与 BEGIN IMMEDIATE 事务
+                          └── internal/runner # 子进程日志双路写入与 100 ms 批量 SSE 广播
+  └── internal/parity         # CLI（UDS）与 MCP（Streamable HTTP）一致性测试
 ```
 
 ## 技术选型
 
 | 层次 | 选型 | 说明 |
 | --- | --- | --- |
-| 运行时 | Go（`github.com/endcredits/hgerrit`） | 单二进制交付，使用标准库实现 CLI、JSON-RPC、HTTP 与 SSE |
+| 运行时 | Go（`github.com/endcredits/hgerrit`） | 单二进制交付，使用标准库实现 CLI、HTTP/SSE、JSON-RPC 与 UDS 通信 |
 | 持久化 | `modernc.org/sqlite` | 纯 Go SQLite 实现，无需 CGO，便于跨平台编译 |
 | 配置与终端 | `gopkg.in/yaml.v3`、`golang.org/x/term` | 解析配置文件，并在执行人工操作时校验真实交互式终端 |
 | 版本控制 | 宿主机 `git >= 2.20` | 通过底层 Plumbing 命令维护自定义引用与只读 Worktree |
@@ -33,7 +33,7 @@ cmd/hgerrit
 
 ## 运行时存储布局
 
-项目内的数据和用户级的常驻服务配置分开存放，各自负责不同的职责：
+每个仓库的评审数据与用户级 Daemon 的元信息分开保存，各自负责不同的职责：
 
 ### 仓库级评审目录
 
@@ -43,35 +43,36 @@ cmd/hgerrit
 .git/hgerrit/
 ├── config.yaml                    # 可选仓库私有配置（优先级高于根目录 .hgerrit.yaml）
 ├── state.db                       # SQLite 状态库（WAL 模式）
-├── debug.log                      # MCP STDIO 模式下记录的调试日志
 ├── worktrees/<change-id>/ps<N>/   # 只读 detached worktree（清除写权限位，文件权限 0444）
-└── logs/<change-id>/ps<N>/        # Verified 与外部 Reviewer 子进程的纯文本执行日志
+└── logs/<change-id>/ps<N>/        # Verified 与外部 exec Reviewer 子进程的纯文本执行日志
 ```
 
 当你从主仓库目录、子目录或任意 `git worktree` 中调用 `hgerrit` 时，工具会通过 `--git-common-dir` 结合 `filepath.EvalSymlinks` 定位到同一份 `.git/hgerrit/` 目录，确保所有目录操作的是同一个状态库。
 
 ### 用户级常驻配置与 Socket 路径
 
-用户级 Daemon 的元数据和连接文件按以下规则解析：
+用户级 Daemon 的连接文件与配置保存在以下路径：
 
-- **配置目录**：依次读取 `HGERRIT_CONFIG_DIR`、`$XDG_CONFIG_HOME/hgerrit`，未设置时默认使用 `~/.config/hgerrit/`，目录权限为 `0700`。内部保存已访问仓库清单 `repos.json`（权限 `0600`）与 Web 鉴权密钥 `ui.token`（权限 `0600`）。
+- **配置目录**：依次读取 `HGERRIT_CONFIG_DIR`、`$XDG_CONFIG_HOME/hgerrit`，未设置时默认使用 `~/.config/hgerrit/`，目录权限为 `0700`。内部保存已访问仓库清单 `repos.json`（权限 `0600`）、后台日志 `daemon.log`（权限 `0600`）与 Web 鉴权密钥 `ui.token`（权限 `0600`）。
 - **UDS Socket 路径**：依次读取命令行 `--socket`、环境变量 `HGERRIT_SOCKET`；在 macOS 上默认使用 `~/Library/Caches/hgerrit/daemon.sock`；在 Linux 上优先使用 `$XDG_RUNTIME_DIR/hgerrit.sock`，若未设置则使用 `/tmp/hgerrit-<uid>/daemon.sock`（所在目录权限为 `0700`，Socket 文件权限为 `0600`）。
 
 ## 用户级 Daemon 与多仓库调度
 
-默认情况下，CLI 与 MCP 命令作为轻量客户端通过 Unix Domain Socket 连接用户级常驻 Daemon：
-
 ```text
-CLI / MCP 客户端 ──(UDS 换行分隔 JSON 帧)──► hgerrit daemon
-                                              ├── Pool（按 gitCommonDir 索引的 RepoEngine 池）
-                                              ├── GlobalHub（跨仓库内存事件订阅中心）
-                                              └── Persistent Web UI（仅限回环地址 127.0.0.1:18080）
+CLI 客户端 ──(UDS 换行分隔 JSON 帧)──────┐
+                                         ▼
+                                    hgerrit daemon
+                                         ├── Pool（按 gitCommonDir 索引的 RepoEngine 池）
+                                         ├── GlobalHub（跨仓库内存事件订阅中心）
+                                         └── HTTP Server（127.0.0.1:18080）
+                                               ├── Web UI + SSE（/、/api/...）
+                                               └── Streamable HTTP MCP（/mcp/{role}/{actor}）
 ```
 
-1. **仓库识别与懒加载池**：Daemon 收到请求时，优先依据客户端传来的 `cwd` 和 `--repo` 计算绝对路径，再通过 `git rev-parse --git-common-dir` 与符号链接解析得到规范路径，并生成短哈希 `repo_id`。首次访问某仓库时，`Pool` 才打开对应的 SQLite 数据库与配置；后续调用直接复用内存中的 `RepoEngine`。
-2. **并发引用计数与单写者串行**：每次请求或 Web 查询访问 `RepoEngine` 前，先通过 `Acquire` 递增活跃操作计数并更新最后使用时间，操作结束后通过 `Release` 释放。针对同一仓库的状态变更操作由 `writeMu` 互斥锁串行执行，只读查询与 `wait_for_triage` 长轮询则可以并发处理。
-3. **空闲回收与路径列表维护**：后台定期扫描已挂载仓库，仅当仓库同时满足“当前没有正在执行的读写操作”、“没有处于 `RUNNING` 状态的子进程”以及“没有活跃 SSE 订阅者”且空闲时间超过 `--idle-timeout`（默认 `10m`）时，才关闭数据库连接并从内存中卸载。同时，Daemon 会在启动或聚合查询时自动清理磁盘上已经删除的仓库记录；如果多个仓库的目录末段名称相同，前端和列表会自动补上一级父目录名称加以区分。
-4. **有序启动与安全边界**：Daemon 启动时严格按照“绑定并独占 UDS Socket -> 启动 HTTP 服务并写入 `ui.token` -> 开始接受 UDS 连接”的顺序初始化，避免重复启动的 Daemon 覆盖运行中服务的 `ui.token`，也防止客户端在 Web 端口和 Token 未就绪前误判服务可用。UDS 读取单条请求限制在 `16 MB` 以内；`logs` 查询会校验 `change_id` 与 `log_actor` 路径段安全并限制单次返回最多 `12 MB`；关闭服务时等待 UDS 接收循环退出后再等待所有活跃连接完成，避免并发回收问题。
+1. **自动启动与仓库路由**：CLI 连接默认 UDS 失败时，会自动在后台启动一次 `hgerrit daemon`（测试环境可通过 `HGERRIT_NO_AUTOSTART=1` 关闭）。Daemon 收到 UDS 的 `cwd`/`--repo` 或 HTTP MCP Tool 参数里的 `cwd` 后，通过 `git rev-parse --git-common-dir` 与符号链接解析生成短哈希 `repo_id`。首次访问某仓库时，`Pool` 才打开对应的 SQLite 数据库与配置并注入当前 HTTP 基础地址；后续调用直接复用内存中的 `RepoEngine`。
+2. **并发引用计数与单写者串行**：每次请求或 Web 查询访问 `RepoEngine` 前，先通过 `Acquire` 递增活跃操作计数并更新最后使用时间，操作结束后通过 `Release` 释放。针对同一仓库的状态变更操作由 `writeMu` 互斥锁串行执行，只读查询与 `wait_for_triage` 长等待则可以并发处理。
+3. **空闲回收与重名区分**：后台定期扫描已挂载仓库，仅当仓库同时满足“当前没有活跃操作”、“没有 `RUNNING` 状态子进程”以及“没有活跃 SSE 订阅者”且空闲超过 `--idle-timeout`（默认 `10m`）时，才关闭数据库连接并从内存中卸载。Daemon 还会自动剔除磁盘上已删除的仓库记录；多个仓库目录末段重名时，自动补上一级父目录名称区分显示。
+4. **有序启动与安全边界**：Daemon 严格按照“绑定 UDS Socket -> 启动 HTTP 服务、写入 `ui.token` 并挂载 `/mcp/` -> 开始接受 UDS 连接”的顺序初始化，避免重复启动覆盖运行中服务的 `ui.token`，也确保客户端拿到状态时 HTTP 端口和密钥已经就绪。UDS 单条请求上限为 `16 MB`；`logs` 查询校验 `change_id` 与 `log_actor` 路径安全并限制单次返回最多 `12 MB`；关闭服务时等待 UDS 接收循环退出后再等待所有活跃连接完成，避免并发回收问题。
 
 ## Git 无损快照与只读 Worktree
 
@@ -129,4 +130,4 @@ INIT ──► VERIFYING ──(失败: Verified -1)──► EXECUTOR_FIXING
 
 - 所有状态记录、执行日志与自定义 Git 引用都保存在本地 `.git/hgerrit/` 目录下，不包含跨主机同步或远端 Gerrit 协议对接功能。
 - 运行机器必须已安装 `git >= 2.20`；如果你在配置中启用了 `driver: "exec"` 外部命令，需要确保对应的可执行程序已在当前 `PATH` 中就绪。
-- 本地 Web 界面专注于展示 Patchset 差异、实时运行日志、Thread 讨论与 `Human-Override` 决定操作，不提供完整仓库文件树浏览或全局代码搜索功能。
+- 本地 Web 界面专注于展示 Patchset 差异、外部进程日志、Thread 讨论与 `Human-Override` 决定操作，不提供完整仓库文件树浏览或全局代码搜索功能。

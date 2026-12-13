@@ -19,47 +19,49 @@
 | `vote` | `vote` | `reviewer` | 否 | 投出 `Code-Review` 分数（`-2`、`-1`、`+1` 或 `+2`） |
 | `triage_thread` | `triage-thread` | `orchestrator`、`human` | 否 | 对单条 Thread 给出裁决（`ACCEPT`、`DISPUTE` 或 `WONTFIX`） |
 | `finalize_triage` | `finalize-triage` | `orchestrator`、`human` | 否 | 汇总本轮裁决结果并推进 Change 状态 |
-| `wait_for_triage` | `wait-for-triage` | `orchestrator`、`human` | 否 | 有时间上限地等待评审达到 `Quorum` 或进入人工处理状态 |
+| `wait_for_triage` | `wait-for-triage` | `orchestrator`、`human` | 否 | 等待评审达到 `Quorum` 或进入人工处理状态并即时返回 |
 | `export_md` | `export-md` | `orchestrator`、`human` | 否 | 导出适合粘贴到 Pull Request 说明中的 Markdown 摘要 |
 | `human_override` | `human-override` | `human` | 是 | 执行人工决定（`+1` 批准通过，`-1` 退回修复） |
 | `reviewer_skip` | `reviewer-skip` | `human` | 是 | 跳过无响应的 Reviewer 并重新计算 `Quorum` |
 | `close_change` | `close-change` | `human` | 是 | 删除对应引用与 Worktree，将 Change 标为 `CLOSED` |
 | `gc` | `gc` | `human` | 是 | 清理已关闭或失去关联的残留 Worktree 目录 |
 
-## MCP 通道说明
+## Streamable HTTP MCP 通道
 
-运行 `hgerrit mcp serve --role <role> --actor <actor>`（也兼容简写 `hgerrit mcp`）即可启动 STDIO JSON-RPC 2.0 服务。所有内部调试信息都会写入 `stderr` 或 `.git/hgerrit/debug.log`，确保 `stdout` 仅输出标准的 JSON-RPC 消息。参数 `--role`、`--actor`、`--repo`、`--socket` 和 `--standalone` 既可以写在 `mcp serve` 之前，也可以写在 `mcp serve` 之后。
+`hgerrit daemon` 在启动 HTTP 服务时直接挂载 Streamable HTTP MCP 端点 `http://127.0.0.1:18080/mcp/{role}/{actor}`，不需要单独启动 STDIO 代理子进程：
 
-- **默认 UDS 转发模式**：`internal/mcp/proxy.go` 会携带调用方工作目录（或 `--repo` 指定的路径），把 `tools/list` 与 `tools/call` 请求经由 UDS 转发给用户级常驻 Daemon 处理，并在收到流式 `progress` 帧时即时转为 MCP `notifications/progress` 通知输出。如果 Daemon 尚未运行，接口会明确提示启动 `hgerrit daemon` 或改用 `--standalone`。
-- **离线单次模式（`--standalone`）**：传入该参数时，MCP 服务直接打开本地 `.git/hgerrit/state.db` 运行，适合无 Daemon 场景下的单仓库临时调用。
-- **按角色裁剪工具清单**：调用 `tools/list` 时，系统只返回当前 `--role` 有权访问、且 `HumanOnly` 为“否”的工具。
-- **有界长等待（`wait_for_triage`）**：每次调用默认最多等待 `90` 秒；如果请求参数带有 `_meta.progressToken`，期间每当投票数发生变化，服务端都会推送进度通知。状态一旦进入可裁决或需要人工处理阶段，接口会立刻返回完整 `TriageInbox`；若超时仍未就绪，则安全返回 `ready: false` 及 `next_poll_hint` 提示再次轮询。
+- **路径锁定身份与权限**：URL 路径中的 `{role}` 仅支持 `orchestrator`、`executor` 和 `reviewer`（传入 `human` 返回 `403 Forbidden`），`{actor}` 会经过文件名和 URL 安全字符校验（禁止包含 `/`、`\`、`..` 或空白）。调用 `tools/list` 时，系统只返回该角色有权使用且非 `HumanOnly` 的工具。
+- **通过 `cwd` 参数动态路由仓库**：在 HTTP MCP 下，所有工具的 `inputSchema` 都会自动注入必填字符串参数 `cwd`，工具描述提示模型传入当前 Git 仓库或 Worktree 的绝对路径（不确定时可执行 `pwd` 或 `git status` 确认）。Daemon 收到请求后自动路由并挂载对应仓库的数据库，因此一个全局 MCP 配置即可在多个本地仓库间切换使用。
+- **协议握手与会话**：支持 `POST /mcp/{role}/{actor}` 处理 `initialize`（返回 `Mcp-Session-Id` 响应头）、`ping`、`tools/list`、`tools/call`；收到无 `id` 的 JSON-RPC 通知（例如 `notifications/initialized`）时返回 HTTP `202 Accepted` 空响应；支持 `DELETE /mcp/{role}/{actor}` 注销会话并返回 `204 No Content`。
+- **`wait_for_triage` 等待时间与进度推送**：当请求头包含 `Accept: text/event-stream` 且调用参数带有 `_meta.progressToken` 时，`wait_for_triage` 会通过 SSE 推送投票进度并在达标时即时唤醒返回结果。由于 `wait_for_triage` 会在条件满足时立刻结束调用，如果当前 Agent Harness 支持根据工具返回提前唤醒模型，建议把 `timeout_sec` 设为当前 Harness 允许的最大工具等待时间以减少无谓轮询；如果不支持提前唤醒或不确定，保持默认或至少设为 `90` 秒即可。
 
 ## CLI 命令与人工操作保护
 
-CLI 会把注册表中的每个 Action 自动映射为短横线分隔的子命令。默认情况下，所有命令通过 UDS 将请求发送至用户级常驻 Daemon；如果你传入相对路径作为 `--repo`，客户端会在发送前基于调用方的当前工作目录自动转换为绝对路径。
+CLI 会把注册表中的每个 Action 自动映射为短横线分隔的子命令。所有 CLI 命令都通过 Unix Domain Socket 与用户级常驻 Daemon 通信；如果你传入相对路径作为 `--repo`，客户端会在发送前基于调用方的当前工作目录自动转换为绝对路径。
 
-全局参数包括 `--json`、`--role`、`--actor`、`--repo <path>`、`--socket <path>` 与 `--standalone`。系统同时提供以下内置控制命令：
+- **自动启动 Daemon**：当你直接运行 `hgerrit` 操作仓库而 Daemon 尚未启动时，CLI 会自动在后台静默启动 `hgerrit daemon` 再执行请求（可通过环境变量 `HGERRIT_NO_AUTOSTART=1` 禁用自动启动）。
+- **常用全局参数**：`--json`、`--role`、`--actor`、`--repo <path>`、`--socket <path>`。
 
-- `hgerrit daemon [--foreground] [--listen 127.0.0.1:18080] [--socket <path>] [--idle-timeout 10m]`：启动用户级常驻 Daemon。默认在后台运行并等待服务就绪；传入 `--foreground` 可在前台持续运行。
-- `hgerrit daemon status`：查询运行中 Daemon 的进程号（PID）、HTTP 监听地址、`ui.token` 路径与已挂载仓库列表。
-- `hgerrit mcp serve`：启动 MCP STDIO 服务（也支持简写 `hgerrit mcp`）。
-- `hgerrit logs <change-id> <actor> [--patchset N]`：通过 Daemon 或本地直接读取 `.git/hgerrit/logs/` 下的纯文本执行日志。UDS 查询会对 `change_id` 与 `actor` 名称做安全校验，并将单次返回内容限制在 `12 MB` 以内。
+内置控制命令如下：
+
+- `hgerrit daemon [--foreground] [--listen 127.0.0.1:18080] [--socket <path>] [--idle-timeout 10m]`：启动用户级常驻 Daemon。默认在后台运行并等待就绪；传入 `--foreground` 可在前台输出日志。
+- `hgerrit daemon status`：查询运行中 Daemon 的进程号（PID）、HTTP 监听地址、`ui.token` 路径与已挂载仓库列表（该检查命令不会自动启动 Daemon）。
+- `hgerrit logs <change-id> <actor> [--patchset N]`：读取 `.git/hgerrit/logs/` 下的纯文本执行日志。服务端会对 `change_id` 与 `actor` 做路径安全校验，并将单次返回内容限制在 `12 MB` 以内。
 - `hgerrit reviewer skip --change-id <id> --actor <name>`：`reviewer-skip` 命令的便捷写法。
 - `hgerrit export --md --change-id <id>`：`export-md` 命令的便捷写法。
-- `hgerrit ui [--change <id>] [--watch] [--port N]`：默认读取 Daemon 的 `ui.token` 并生成带授权参数的本地网页地址；如果同时传入 `--standalone`，则在本地临时启动单仓库 Web 服务。
+- `hgerrit ui [--change <id>]`：读取 Daemon 的 `ui.token` 并打开本地多仓库聚合 Web 界面；指定 `--change` 时自动定位到当前仓库对应的 Change 详情页。
 
-当执行 `human-override`、`reviewer-skip`、`close-change` 或 `gc` 等 `HumanOnly` 命令时，本地 CLI 中的 `HumanGuard` 会先进行两项检查，通过后才向 Daemon 或本地引擎发起请求：
+当执行 `human-override`、`reviewer-skip`、`close-change` 或 `gc` 等 `HumanOnly` 命令时，本地 CLI 中的 `HumanGuard` 会先在本地执行两项检查，全部通过后才与 Daemon 通信：
 
 1. 检查当前环境变量中是否存在 `HGERRIT_AGENT`，如果存在则直接拦截报错，防止外部 Agent 子进程借用 CLI 触发人工权限操作。
 2. 调用 `golang.org/x/term` 检验标准输入是否为真实交互式终端（`isatty`），并要求你在终端中输入确认后继续。
 
 ## CLI 与 MCP 一致性测试
 
-`internal/parity` 包通过两层自动化测试保障 CLI 与 MCP 通道行为一致：
+`internal/parity` 包通过两层自动化测试保障 CLI（UDS）与 Streamable HTTP MCP 行为一致：
 
-- **静态契约检查**：对比注册表、`--help` 帮助列表、参数 JSON Schema 与各角色下 MCP `tools/list` 的输出，确认所有 `HumanOnly` 操作在 MCP 通道中均处于隐藏状态。
-- **并行状态校验**：在两个相互独立的临时 Git 仓库中，分别使用 `hgerrit --json` 命令行与内存直连的 MCP 通道执行相同的完整评审流程及越权拦截用例，并比对两边的返回内容、SQLite 全表快照以及 `refs/hgerrit/*` 的 Tree SHA 是否完全相同。
+- **静态契约检查**：对比注册表、`--help` 帮助列表、参数 JSON Schema 与各角色下 HTTP MCP `tools/list`（含注入的 `cwd` 属性）的输出，确认所有 `HumanOnly` 操作在 MCP 通道中均处于隐藏状态，且 `human` 角色被 HTTP 入口拒绝。
+- **并行状态校验**：在 Daemon 中同时挂载两个独立临时 Git 仓库，分别通过 CLI（UDS）与 HTTP MCP（`/mcp/{role}/{actor}`）执行相同的完整评审流程及越权拦截用例，并比对两边的返回内容、SQLite 全表快照以及 `refs/hgerrit/*` 的 Tree SHA 是否完全相同。
 
 你可以在仓库根目录运行以下命令执行上述检查：
 
@@ -69,5 +71,5 @@ go test -race -v ./internal/parity/...
 
 ## 边界与限制
 
-- 标记为 `HumanOnly` 的操作只允许在人类交互式终端或带有效鉴权凭证的本地 Web 界面中触发，MCP 通道会在入口处直接拒绝。
+- 标记为 `HumanOnly` 的操作只允许在人类交互式终端或带有效鉴权凭证的本地 Web 界面中触发，MCP 通道会在 HTTP 入口与注册表入口两处拒绝。
 - 拥有 `executor` 身份的调用方只能访问 `list_changes`、`upload_patchset` 与 `get_todo_fix` 三个操作，无法读取 Reviewer 的原始行级评论或投票内容。

@@ -26,13 +26,12 @@ verified:
   - "golangci-lint run"
 
 reviewers:
-  # 外部进程方式：hgerrit 并发启动独立的 CLI 进程，通过 hgerrit MCP 提交意见与投票
-  - actor: "pi-deepseek"
+  # 外部进程方式：使用全局或模板注入的 Daemon HTTP MCP 地址提交意见与投票
+  - actor: "pi"
     driver: "exec"
     timeout_sec: 600
     cmd:
       - "pi"
-      - "-a"
       - "--no-session"
       - "--provider"
       - "commandcode"
@@ -41,7 +40,7 @@ reviewers:
       - "--tools"
       - "read,grep,find,ls,mcp__*"
       - "-p"
-      - "Review change {{.ChangeID}} patchset {{.Patchset}} in {{.Worktree}} using hgerrit MCP tools (get_inbox, get_file_diff, add_thread, vote)."
+      - "Review change {{.ChangeID}} patchset {{.Patchset}}. Working directory is {{.Worktree}}; pass cwd='{{.Worktree}}' to hgerrit MCP tools (get_inbox, get_file_diff, add_thread, vote)."
 
   # 当前 Harness 协同方式：upload_patchset 返回待派发列表，由当前调度器启动 Sub-agent
   - actor: "neon"
@@ -52,10 +51,10 @@ hooks:
   on_needs_human: ["hgerrit", "ui", "--change", "{{.ChangeID}}"]
 ```
 
-如果使用上述 `pi` 命令行配置，你可以预先把 `hgerrit` 注册到 `pi` 的全局 MCP 配置（`~/.pi/agent/mcp.json`）中，让它在任意仓库下直接连接用户级 Daemon：
+使用上述 `pi` 命令行配置时，你可以把 Daemon 提供的 Streamable HTTP MCP 地址预先添加到 `pi` 的全局配置（`~/.pi/agent/mcp.json`）中，配置中的 `actor` 需要与 URL 末尾的 `<actor>` 保持一致：
 
 ```bash
-pi mcp add hgerrit --exposure direct -- /path/to/hgerrit mcp serve --role reviewer --actor pi-deepseek
+pi mcp add hgerrit --url http://127.0.0.1:18080/mcp/reviewer/pi --exposure direct
 ```
 
 ## 字段说明与校验规则
@@ -67,7 +66,7 @@ pi mcp add hgerrit --exposure direct -- /path/to/hgerrit mcp serve --role review
 | `reviewer_mutual_visibility` | `bool` | `false` | 控制同轮评审期间，Reviewer 能否看到其他 Reviewer 已提交的评论 |
 | `diff_exclude` | `[]string` | `[]` | 传给 Git Diff 的 `:(exclude)` 路径过滤规则列表 |
 | `verified` | `[]string` | `[]` | 每次上传 Patchset 时按顺序执行的本地校验命令 |
-| `reviewers[].actor` | `string` | 必填 | Reviewer 的唯一名称，同一配置文件内不允许重复 |
+| `reviewers[].actor` | `string` | 必填 | Reviewer 的唯一名称，同一配置内不允许重复；仅允许 `A-Z`、`a-z`、`0-9`、`.`、`_`、`-` 且禁止 `..`，以便与 `/mcp/reviewer/<actor>` 和日志文件名对应 |
 | `reviewers[].driver` | `string` | 必填 | 支持 `exec`（启动外部 CLI 进程）和 `subagent`（由当前 Harness 调度） |
 | `reviewers[].cmd` | `[]string` | `[]` | 当 `driver` 为 `exec` 时必填，支持 Go 模板占位符 |
 | `reviewers[].timeout_sec` | `int` | `300` | 外部 `exec` 进程超时时间（秒），填写 `0` 时自动使用默认值 `300` |
@@ -76,18 +75,20 @@ pi mcp add hgerrit --exposure direct -- /path/to/hgerrit mcp serve --role review
 
 ## 模板变量
 
-`reviewers[].cmd` 与 `hooks.*` 命令数组支持以下三个 Go `text/template` 占位符变量：
+`reviewers[].cmd` 与 `hooks.*` 命令数组支持以下五个 Go `text/template` 占位符变量：
 
 - `{{.Worktree}}`：当前 Patchset 只读 Worktree 的绝对路径。
 - `{{.ChangeID}}`：当前 Change ID。
 - `{{.Patchset}}`：当前 Patchset 编号（整数）。
+- `{{.Actor}}`：当前 Reviewer 的 `actor` 名称。
+- `{{.MCPURL}}`：由 Daemon 自动渲染的当前 Reviewer 专属 Streamable HTTP MCP 地址（例如 `http://127.0.0.1:18080/mcp/reviewer/<actor>`）。
 
 ## 子进程环境变量与日志保存
 
 当 `internal/runner` 运行 `verified` 命令或 `driver: "exec"` 外部 Reviewer 进程时，会统一做以下运行环境准备：
 
 - **环境变量注入**：自动附加 `NO_COLOR=1`、`TERM=dumb` 与 `HGERRIT_AGENT=1`，抑制彩色控制符和交互式进度条干扰日志，同时确保子进程触发 `HumanOnly` 命令时能被本地终端检查拦截。
-- **双路日志采集**：命令的标准输出与标准错误会被合并，实时写入 `<git-common-dir>/hgerrit/logs/<change-id>/ps<N>/<actor>.log`，同时以 `100 ms` 为窗口批量推送到内存 SSE 频道供前端展示。
+- **双路日志采集**：命令的标准输出与标准错误会被合并，实时写入 `<git-common-dir>/hgerrit/logs/<change-id>/ps<N>/<actor>.log`，同时以 `100 ms` 为窗口批量推送到内存 SSE 频道供前端展示（`driver: "subagent"` 类型的运行过程不在外部进程中执行，页面默认隐藏该类型的空白执行日志卡片）。
 
 ## 边界与限制
 
