@@ -250,6 +250,11 @@ func TestEmbeddedOfflineAssetsAndNoExternalCDN(t *testing.T) {
 	if strings.Contains(html, "http://") || strings.Contains(html, "https://") {
 		t.Fatal("index.html must not contain external http:// or https:// URLs")
 	}
+	for _, needle := range []string{"/api/changes", "/api/events", "status:needs_human", "is:open", "matchesSearch", "credentials: 'same-origin'"} {
+		if !strings.Contains(html, needle) {
+			t.Fatalf("index.html missing expected V1.2 multi-repo UI hook %q", needle)
+		}
+	}
 
 	for _, asset := range []string{"/assets/diff2html.min.css", "/assets/diff2html.min.js"} {
 		aResp, err := http.Get(baseURL + asset)

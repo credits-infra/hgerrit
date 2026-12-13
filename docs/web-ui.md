@@ -52,9 +52,12 @@ Web 服务在本地回环地址 `127.0.0.1` 提供代码差异审校、执行日
 
 前端单文件页面与离线 `diff2html` 资源通过 `//go:embed` 打入二进制，无外部 CDN 请求：
 
-- **顶部栏与投票矩阵**：支持任意 Patchset 切换（`Base` / `PS1` / `PS2`），展示 `Verified`、`Code-Review` 与 `Human-Override` 分数矩阵及卡死节点跳过按钮。
+- **Changes 聚合首页（Daemon 模式 `#/`）**：复刻 Gerrit 扁平表格（`Subject / ID`、`Repo`、`Status`、`PS`、`V`、`CR`、`Updated`），将 `NEEDS_HUMAN` 置顶高亮；窄屏容器下自动转为带字段标签的卡片堆叠布局。
+- **右上角 Search Filter 与快捷芯片**：前端内存支持 `status:`、`repo:`、`is:open`、`is:closed`、`actor:` 与自由关键词模糊匹配；搜索框下方提供 `Needs Human`、`Active`、`All` 三个快捷筛选按钮。
+- **全局跨仓 SSE 告警**：前端建立单条 `/api/events` 连接，当其他仓库进入 `NEEDS_HUMAN` 时顶部展示非阻断告警横幅与一键跳转入口。
+- **顶部栏与投票矩阵**：详情页支持任意 Patchset 切换（`Base` / `PS1` / `PS2`），展示 `Verified`、`Code-Review` 与 `Human-Override` 分数矩阵及卡死节点跳过按钮；Daemon 模式下保留返回首页按钮。
 - **执行日志折叠**：`RUNNING` 状态默认展开实时 SSE 日志流；`DONE` 状态自动折叠为紧凑卡片并在右侧保留 `Raw Log` 原生 `<details>` 开关（`verified` 折叠为单行摘要）；`FAILED` 状态保持红框展开并自动聚焦末尾 30 行。
-- **行级讨论与人工仲裁栏**：`Unresolved`（`OPEN`、`DISPUTED`）默认展开，`Resolved`（`RESOLVED`、`WONTFIX`）默认收起；底部仲裁栏校验必填 `description` 并通过原生 `<dialog>` 二次确认后提交。
+- **行级讨论与人工仲裁栏**：`Unresolved`（`OPEN`、`DISPUTED`）默认展开，`Resolved`（`RESOLVED`、`WONTFIX`）默认收起；底部仲裁栏校验必填 `description` 并通过原生 `<dialog>` 二次确认后携带 `credentials: 'same-origin'` Cookie 提交。
 
 ## 边界与限制
 

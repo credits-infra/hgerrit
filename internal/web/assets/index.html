@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>hgerrit · Local Review &amp; Arbitration</title>
+  <title>hgerrit · Local Code Review</title>
   <link rel="stylesheet" href="/assets/diff2html.min.css">
   <style>
     :root {
@@ -44,6 +44,7 @@
       background: var(--color-surface-layout);
       padding-bottom: 128px;
     }
+    body.home-mode { padding-bottom: 32px; }
 
     .topbar {
       position: sticky;
@@ -61,7 +62,7 @@
     .title-group {
       display: flex;
       align-items: center;
-      gap: 12px;
+      gap: 10px;
       flex-wrap: wrap;
     }
     .brand {
@@ -69,6 +70,7 @@
       font-size: 16px;
       color: var(--color-primary);
       font-family: var(--font-code);
+      text-decoration: none;
     }
     .change-title {
       font-weight: 600;
@@ -96,6 +98,45 @@
       gap: 8px;
       flex-wrap: wrap;
     }
+    .search-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 6px;
+    }
+    .search-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .search-input {
+      width: min(380px, 68vw);
+      height: 32px;
+    }
+    .chips-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .chip {
+      height: 24px;
+      padding: 0 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      border: 1px solid var(--color-outline);
+      background: var(--color-surface);
+      color: var(--color-text-secondary);
+    }
+    .chip:hover { border-color: var(--color-primary-hover); color: var(--color-primary); }
+    .chip.active {
+      background: var(--color-info-bg);
+      border-color: var(--color-primary);
+      color: var(--color-primary);
+    }
+
     label { font-size: 12px; color: var(--color-text-secondary); }
     select, input, textarea {
       font-family: inherit;
@@ -121,6 +162,7 @@
       border: 1px solid var(--color-outline);
       background: var(--color-surface);
       color: var(--color-text);
+      text-decoration: none;
       transition: background-color 0.15s ease, border-color 0.15s ease;
     }
     .btn:hover { border-color: var(--color-primary-hover); color: var(--color-primary); }
@@ -168,43 +210,80 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
     }
 
+    .table-wrapper {
+      overflow: auto;
+      max-inline-size: 100%;
+      container-type: inline-size;
+    }
     table {
       width: 100%;
-      border-collapse: collapse;
+      border-collapse: separate;
+      border-spacing: 0;
       font-size: 13px;
+    }
+    thead th {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 1;
     }
     th, td {
       text-align: left;
-      padding: 8px 10px;
+      padding: 9px 10px;
       border-bottom: 1px solid var(--color-outline-variant);
-      vertical-align: top;
+      vertical-align: middle;
     }
     th {
       color: var(--color-text-secondary);
       font-weight: 600;
       background: var(--color-surface-container);
     }
-
-    .run-list {
-      display: grid;
-      gap: 8px;
+    tr.needs-human-row {
+      background: var(--color-error-bg);
     }
+    tr.change-row { cursor: pointer; }
+    tr.change-row:hover td { background: var(--color-info-bg); }
+    tr.needs-human-row:hover td { background: #ffe4e0; }
+    .subject-link {
+      color: var(--color-text);
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .subject-link:hover { color: var(--color-primary); text-decoration: underline; }
+
+    @container (width < 640px) {
+      .changes-table, .changes-table thead, .changes-table tbody, .changes-table tr, .changes-table th, .changes-table td {
+        display: block;
+      }
+      .changes-table thead { display: none; }
+      .changes-table tr {
+        margin-bottom: 10px;
+        border: 1px solid var(--color-outline-variant);
+        border-radius: var(--radius);
+        padding: 8px;
+      }
+      .changes-table td {
+        border: none;
+        padding: 3px 6px;
+      }
+      .changes-table td[data-label]::before {
+        content: attr(data-label) ": ";
+        color: var(--color-text-secondary);
+        font-weight: 600;
+      }
+    }
+
+    .run-list { display: grid; gap: 8px; }
     .run-card {
       border: 1px solid var(--color-outline-variant);
       border-radius: var(--radius);
       padding: 10px 12px;
       background: var(--color-surface-container);
     }
-    .run-card.failed {
-      border-color: var(--color-error-border);
-      background: var(--color-error-bg);
-    }
-    .run-card.running {
-      border-color: var(--color-info-border);
-      background: var(--color-info-bg);
-    }
+    .run-card.failed { border-color: var(--color-error-border); background: var(--color-error-bg); }
+    .run-card.running { border-color: var(--color-info-border); background: var(--color-info-bg); }
     .run-head {
       display: flex;
       align-items: center;
@@ -241,23 +320,15 @@
       color: var(--color-primary);
     }
 
-    .thread-list {
-      display: grid;
-      gap: 8px;
-    }
+    .thread-list { display: grid; gap: 8px; }
     .thread-item {
       border: 1px solid var(--color-outline-variant);
       border-radius: var(--radius);
       padding: 10px 12px;
       background: var(--color-surface);
     }
-    .thread-item.unresolved {
-      border-left: 3px solid var(--color-warning);
-    }
-    .thread-item.resolved {
-      border-left: 3px solid var(--color-success);
-      background: var(--color-surface-container);
-    }
+    .thread-item.unresolved { border-left: 3px solid var(--color-warning); }
+    .thread-item.resolved { border-left: 3px solid var(--color-success); background: var(--color-surface-container); }
     .thread-head {
       display: flex;
       align-items: center;
@@ -335,9 +406,7 @@
       width: calc(100% - 32px);
       box-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
     }
-    dialog:modal {
-      overscroll-behavior: contain;
-    }
+    dialog:modal { overscroll-behavior: contain; }
     dialog::backdrop {
       background: rgba(0, 0, 0, 0.45);
       overflow: hidden;
@@ -363,23 +432,42 @@
     .banner {
       padding: 10px 16px;
       border-radius: var(--radius);
-      margin-bottom: 12px;
       display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
     }
-    .banner.show { display: block; }
+    .banner.show { display: flex; }
+    [hidden] { display: none !important; }
   </style>
 </head>
-<body>
+<body class="home-mode">
   <header class="topbar">
     <div class="title-group">
-      <span class="brand">hgerrit</span>
-      <h1 id="change-title" class="change-title">Loading...</h1>
-      <span id="change-id-badge" class="tag mono"></span>
-      <span id="state-badge" class="tag"></span>
-      <span id="round-badge" class="tag"></span>
-      <span id="mode-badge" class="tag tag-info"></span>
+      <a href="#/" id="brand-link" class="brand">hgerrit</a>
+      <button id="back-home-btn" type="button" class="btn btn-sm" hidden>&larr; All Changes</button>
+      <h1 id="page-title" class="change-title">Changes</h1>
+      <span id="repo-badge" class="tag mono" hidden></span>
+      <span id="change-id-badge" class="tag mono" hidden></span>
+      <span id="state-badge" class="tag" hidden></span>
+      <span id="round-badge" class="tag" hidden></span>
+      <span id="mode-badge" class="tag tag-info">LOADING</span>
     </div>
-    <div class="controls">
+
+    <div id="home-controls" class="search-stack" hidden>
+      <div class="search-row">
+        <input id="search-input" type="search" class="search-input" aria-label="Filter changes" placeholder="Filter: status:needs_human repo:name is:open actor:name">
+        <button id="home-refresh-btn" type="button" class="btn">Refresh</button>
+      </div>
+      <div class="chips-row" role="group" aria-label="Quick filters">
+        <button type="button" class="chip" data-query="status:needs_human">Needs Human</button>
+        <button type="button" class="chip" data-query="is:open">Active</button>
+        <button type="button" class="chip active" data-query="">All</button>
+      </div>
+    </div>
+
+    <div id="detail-controls" class="controls" hidden>
       <label for="from-ps">From</label>
       <select id="from-ps"></select>
       <label for="to-ps">To</label>
@@ -389,48 +477,83 @@
   </header>
 
   <main class="container">
-    <div id="status-banner" class="banner tag-success" role="status"></div>
-
-    <div class="grid-two">
-      <section class="card" aria-labelledby="votes-heading">
-        <h2 id="votes-heading" class="card-title">Votes Matrix</h2>
-        <table>
-          <thead>
-            <tr>
-              <th>PS</th>
-              <th>Actor</th>
-              <th>Axis</th>
-              <th>Score</th>
-              <th>Note</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody id="votes-body"></tbody>
-        </table>
-      </section>
-
-      <section class="card" aria-labelledby="runs-heading">
-        <h2 id="runs-heading" class="card-title">Execution &amp; Logs</h2>
-        <div id="runs-container" class="run-list"></div>
-      </section>
+    <div id="cross-repo-banner" class="banner tag-error" role="status">
+      <span id="cross-repo-text"></span>
+      <div style="display: flex; gap: 8px;">
+        <a id="cross-repo-jump" href="#/" class="btn btn-sm btn-danger">Inspect</a>
+        <button id="cross-repo-dismiss" type="button" class="btn btn-sm">Dismiss</button>
+      </div>
     </div>
 
-    <section class="card" aria-labelledby="threads-heading">
-      <h2 id="threads-heading" class="card-title">Review Threads</h2>
-      <div id="unresolved-threads" class="thread-list"></div>
-      <details id="resolved-details" style="margin-top: 12px;">
-        <summary id="resolved-summary">Resolved Threads (0)</summary>
-        <div id="resolved-threads" class="thread-list" style="margin-top: 8px;"></div>
-      </details>
+    <div id="status-banner" class="banner tag-success" role="status">
+      <span id="status-banner-text"></span>
+    </div>
+
+    <section id="home-view" class="card" aria-labelledby="changes-caption" hidden>
+      <div class="card-title">
+        <span id="changes-caption">All Tracked Changes</span>
+        <span id="changes-count" class="tag">0</span>
+      </div>
+      <div tabindex="0" role="region" aria-labelledby="changes-caption" class="table-wrapper">
+        <table class="changes-table">
+          <thead>
+            <tr>
+              <th>Subject / ID</th>
+              <th>Repo</th>
+              <th>Status</th>
+              <th>PS</th>
+              <th>V</th>
+              <th>CR</th>
+              <th>Updated</th>
+            </tr>
+          </thead>
+          <tbody id="changes-body"></tbody>
+        </table>
+      </div>
     </section>
 
-    <section class="card" aria-labelledby="diff-heading">
-      <h2 id="diff-heading" class="card-title">Patchset Diff</h2>
-      <div id="diff-container"></div>
-    </section>
+    <div id="detail-view" hidden>
+      <div class="grid-two">
+        <section class="card" aria-labelledby="votes-heading">
+          <h2 id="votes-heading" class="card-title">Votes Matrix</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>PS</th>
+                <th>Actor</th>
+                <th>Axis</th>
+                <th>Score</th>
+                <th>Note</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="votes-body"></tbody>
+          </table>
+        </section>
+
+        <section class="card" aria-labelledby="runs-heading">
+          <h2 id="runs-heading" class="card-title">Execution &amp; Logs</h2>
+          <div id="runs-container" class="run-list"></div>
+        </section>
+      </div>
+
+      <section class="card" aria-labelledby="threads-heading" style="margin-top: 16px;">
+        <h2 id="threads-heading" class="card-title">Review Threads</h2>
+        <div id="unresolved-threads" class="thread-list"></div>
+        <details id="resolved-details" style="margin-top: 12px;">
+          <summary id="resolved-summary">Resolved Threads (0)</summary>
+          <div id="resolved-threads" class="thread-list" style="margin-top: 8px;"></div>
+        </details>
+      </section>
+
+      <section class="card" aria-labelledby="diff-heading" style="margin-top: 16px;">
+        <h2 id="diff-heading" class="card-title">Patchset Diff</h2>
+        <div id="diff-container"></div>
+      </section>
+    </div>
   </main>
 
-  <footer class="override-bar">
+  <footer id="override-bar" class="override-bar" hidden>
     <form id="override-form" class="override-form" novalidate>
       <div class="override-field">
         <label for="override-desc">Human-Override Description (required)</label>
@@ -457,16 +580,28 @@
   <script>
     (() => {
       const params = new URLSearchParams(window.location.search);
-      const changeID = params.get('change') || '';
+      const standaloneChangeID = params.get('change') || '';
       const token = params.get('token') || '';
-      const liveLogs = new Map();
-      let latestDetail = null;
+
+      let daemonMode = false;
+      let activeRepoID = '';
+      let activeChangeID = '';
+      let aggregatedChanges = [];
+      let searchQuery = '';
+      let sseSource = null;
       let pendingScore = 0;
+      const liveLogs = new Map();
 
       const announcer = document.createElement('div');
       announcer.setAttribute('aria-live', 'polite');
       announcer.className = 'visually-hidden';
       document.body.appendChild(announcer);
+
+      function escapeHTML(str) {
+        return String(str || '').replace(/[&<>"']/g, (c) => ({
+          '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[c]));
+      }
 
       function stateTagClass(state) {
         if (state === 'LGTM') return 'tag tag-success';
@@ -481,44 +616,185 @@
         return 'tag tag-warning';
       }
 
-      function escapeHTML(str) {
-        return String(str || '').replace(/[&<>"']/g, (c) => ({
-          '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-        }[c]));
+      function formatRelTime(isoStr) {
+        if (!isoStr) return '-';
+        const ts = Date.parse(isoStr);
+        if (Number.isNaN(ts)) return isoStr;
+        const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+        if (diffSec < 60) return diffSec + 's ago';
+        if (diffSec < 3600) return Math.floor(diffSec / 60) + 'm ago';
+        if (diffSec < 86400) return Math.floor(diffSec / 3600) + 'h ago';
+        return Math.floor(diffSec / 86400) + 'd ago';
       }
 
-      async function fetchJSON(url, opts) {
-        const res = await fetch(url, opts);
+      async function fetchJSON(url, opts = {}) {
+        const res = await fetch(url, { credentials: 'same-origin', ...opts });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
         return data;
       }
 
-      async function loadState(reloadDiff = false) {
-        if (!changeID) {
-          document.getElementById('change-title').textContent = 'Missing ?change=<id>';
+      function writeHeaders() {
+        const headers = { 'Content-Type': 'application/json' };
+        if (token) headers['X-HGerrit-Token'] = token;
+        return headers;
+      }
+
+      function apiBase() {
+        if (daemonMode) {
+          return `/api/repos/${encodeURIComponent(activeRepoID)}/changes/${encodeURIComponent(activeChangeID)}`;
+        }
+        return `/api/changes/${encodeURIComponent(activeChangeID)}`;
+      }
+
+      function parseHashRoute() {
+        const hash = window.location.hash || '';
+        const m = hash.match(/^#\/repo\/([^/]+)\/change\/([^/]+)$/);
+        if (m) {
+          return { repoID: decodeURIComponent(m[1]), changeID: decodeURIComponent(m[2]) };
+        }
+        const qRepo = params.get('repo') || '';
+        const qChange = params.get('change') || '';
+        if (qRepo && qChange) {
+          return { repoID: qRepo, changeID: qChange };
+        }
+        return null;
+      }
+
+      function setViewMode(isDetail) {
+        document.body.classList.toggle('home-mode', !isDetail);
+        document.getElementById('home-view').hidden = isDetail;
+        document.getElementById('home-controls').hidden = isDetail || !daemonMode;
+        document.getElementById('detail-view').hidden = !isDetail;
+        document.getElementById('detail-controls').hidden = !isDetail;
+        document.getElementById('override-bar').hidden = !isDetail;
+        document.getElementById('back-home-btn').hidden = !isDetail || !daemonMode;
+        document.getElementById('change-id-badge').hidden = !isDetail;
+        document.getElementById('state-badge').hidden = !isDetail;
+        document.getElementById('round-badge').hidden = !isDetail;
+        document.getElementById('repo-badge').hidden = !isDetail || !daemonMode;
+      }
+
+      // Client-side search filter supporting status:, repo:, is:open, is:closed, actor:, and fuzzy text.
+      function matchesSearch(item, queryStr) {
+        const q = (queryStr || '').trim();
+        if (!q) return true;
+        const tokens = q.split(/\s+/);
+        const stateLower = (item.state || '').toLowerCase();
+        const repoLower = (item.repo_name || '').toLowerCase();
+        const titleLower = (item.title || '').toLowerCase();
+        const idLower = (item.change_id || '').toLowerCase();
+        const actors = (item.actors || []).map((a) => a.toLowerCase());
+
+        for (const rawTok of tokens) {
+          const tok = rawTok.toLowerCase();
+          if (tok.startsWith('status:')) {
+            const want = tok.slice(7);
+            if (!stateLower.includes(want)) return false;
+          } else if (tok.startsWith('repo:')) {
+            const want = tok.slice(5);
+            if (!repoLower.includes(want)) return false;
+          } else if (tok.startsWith('actor:')) {
+            const want = tok.slice(6);
+            if (!actors.some((a) => a.includes(want))) return false;
+          } else if (tok === 'is:open') {
+            if (stateLower === 'lgtm' || stateLower === 'closed') return false;
+          } else if (tok === 'is:closed') {
+            if (stateLower !== 'lgtm' && stateLower !== 'closed') return false;
+          } else {
+            if (!titleLower.includes(tok) && !idLower.includes(tok) && !repoLower.includes(tok)) {
+              return false;
+            }
+          }
+        }
+        return true;
+      }
+
+      function renderChangesTable() {
+        const tbody = document.getElementById('changes-body');
+        const filtered = aggregatedChanges.filter((c) => matchesSearch(c, searchQuery));
+        document.getElementById('changes-count').textContent = String(filtered.length);
+
+        if (filtered.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="7" style="color: var(--color-text-secondary);">No matching changes found.</td></tr>';
           return;
         }
-        const payload = await fetchJSON(`/api/changes/${encodeURIComponent(changeID)}`);
-        latestDetail = payload.detail;
-        renderHeader(payload.detail, payload.watch);
-        renderVotes(payload.detail);
-        renderRuns(payload.detail);
-        renderThreads(payload.detail);
+
+        tbody.innerHTML = filtered.map((c) => {
+          const isNH = c.state === 'NEEDS_HUMAN';
+          const statusLabel = c.state === 'IN_REVIEW' ? `${c.state} (${c.votes_received}/${c.quorum})` : c.state;
+          const vBadge = c.verified_score > 0
+            ? '<span class="tag tag-success">+1</span>'
+            : c.verified_score < 0
+              ? '<span class="tag tag-error">-1</span>'
+              : '<span class="tag">-</span>';
+          const crNum = Number.parseInt(c.cr_summary, 10);
+          const crBadge = c.cr_summary
+            ? `<span class="${scoreTagClass(Number.isNaN(crNum) ? 0 : crNum)}">${escapeHTML(c.cr_summary)}</span>`
+            : '<span class="tag">-</span>';
+          const hash = `#/repo/${encodeURIComponent(c.repo_id)}/change/${encodeURIComponent(c.change_id)}`;
+
+          return `<tr class="change-row ${isNH ? 'needs-human-row' : ''}" data-href="${hash}">
+            <td data-label="Subject / ID">
+              <a class="subject-link" href="${hash}">${escapeHTML(c.title)}</a>
+              <span class="mono" style="color: var(--color-text-secondary); margin-left: 6px;">${escapeHTML(c.change_id)}</span>
+            </td>
+            <td data-label="Repo" class="mono">${escapeHTML(c.repo_name)}</td>
+            <td data-label="Status"><span class="${stateTagClass(c.state)}">${escapeHTML(statusLabel)}</span></td>
+            <td data-label="PS" class="mono">ps${c.current_ps}</td>
+            <td data-label="V">${vBadge}</td>
+            <td data-label="CR">${crBadge}</td>
+            <td data-label="Updated">${escapeHTML(formatRelTime(c.updated_at))}</td>
+          </tr>`;
+        }).join('');
+
+        tbody.querySelectorAll('tr.change-row').forEach((row) => {
+          row.addEventListener('click', (e) => {
+            if (e.target.closest('a')) return;
+            window.location.hash = row.dataset.href;
+          });
+        });
+      }
+
+      async function loadHomeChanges() {
+        const data = await fetchJSON('/api/changes');
+        aggregatedChanges = data.changes || [];
+        document.getElementById('page-title').textContent = 'Changes';
+        document.getElementById('mode-badge').textContent = 'DAEMON · MULTI-REPO';
+        setViewMode(false);
+        renderChangesTable();
+      }
+
+      async function loadDetail(reloadDiff = false) {
+        setViewMode(true);
+        const payload = await fetchJSON(apiBase());
+        const detail = payload.detail;
+        renderDetailHeader(detail, payload);
+        renderVotes(detail);
+        renderRuns(detail);
+        renderThreads(detail);
         if (reloadDiff) {
           await loadDiff();
         }
       }
 
-      function renderHeader(detail, watch) {
+      function renderDetailHeader(detail, payload) {
         const ch = detail.change;
-        document.getElementById('change-title').textContent = ch.title;
+        document.getElementById('page-title').textContent = ch.title;
         document.getElementById('change-id-badge').textContent = ch.id;
         const st = document.getElementById('state-badge');
         st.textContent = ch.state;
         st.className = stateTagClass(ch.state);
         document.getElementById('round-badge').textContent = `Round ${ch.round}/${detail.max_rounds}`;
-        document.getElementById('mode-badge').textContent = watch ? 'WATCH (SSE)' : 'ARBITRATION';
+
+        if (daemonMode) {
+          const rb = document.getElementById('repo-badge');
+          rb.textContent = payload.repo_name || activeRepoID;
+          rb.hidden = false;
+          document.getElementById('mode-badge').textContent = 'DAEMON (SSE)';
+        } else {
+          document.getElementById('mode-badge').textContent = payload.watch ? 'WATCH (SSE)' : 'ARBITRATION';
+        }
 
         const fromSel = document.getElementById('from-ps');
         const toSel = document.getElementById('to-ps');
@@ -531,11 +807,7 @@
           fromSel.innerHTML += `<option value="${ps.ps_num}">PS${ps.ps_num}</option>`;
           toSel.innerHTML += `<option value="${ps.ps_num}">PS${ps.ps_num}</option>`;
         }
-        if (prevFrom && [...fromSel.options].some((o) => o.value === prevFrom)) {
-          fromSel.value = prevFrom;
-        } else {
-          fromSel.value = '0';
-        }
+        fromSel.value = (prevFrom && [...fromSel.options].some((o) => o.value === prevFrom)) ? prevFrom : '0';
         if (prevTo && [...toSel.options].some((o) => o.value === prevTo)) {
           toSel.value = prevTo;
         } else if (ch.current_ps > 0) {
@@ -576,12 +848,12 @@
         tbody.querySelectorAll('.skip-btn').forEach((btn) => {
           btn.addEventListener('click', async () => {
             try {
-              await fetchJSON(`/api/changes/${encodeURIComponent(changeID)}/reviewer-skip`, {
+              await fetchJSON(`${apiBase()}/reviewer-skip`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-HGerrit-Token': token },
+                headers: writeHeaders(),
                 body: JSON.stringify({ actor: btn.dataset.actor })
               });
-              await loadState(false);
+              await loadDetail(false);
             } catch (err) {
               alert(err.message);
             }
@@ -602,7 +874,7 @@
 
         container.innerHTML = '';
         for (const r of runs) {
-          const key = `${r.ps_num}:${r.actor}`;
+          const key = `${activeRepoID}:${activeChangeID}:${r.ps_num}:${r.actor}`;
           const card = document.createElement('div');
           const statusUpper = String(r.status || '').toUpperCase();
           card.className = 'run-card' + (statusUpper === 'FAILED' ? ' failed' : statusUpper === 'RUNNING' ? ' running' : '');
@@ -668,8 +940,7 @@
           card.querySelectorAll('details').forEach((det) => {
             det.addEventListener('toggle', () => {
               if (det.open) {
-                const pre = det.querySelector('pre');
-                loadRawLog(det.dataset.ps, det.dataset.actor, pre, false);
+                loadRawLog(det.dataset.ps, det.dataset.actor, det.querySelector('pre'), false);
               }
             });
           });
@@ -679,13 +950,11 @@
 
       async function loadRawLog(psNum, actor, preEl, last30) {
         try {
-          const data = await fetchJSON(`/api/changes/${encodeURIComponent(changeID)}/logs/${psNum}/${encodeURIComponent(actor)}`);
+          const data = await fetchJSON(`${apiBase()}/logs/${psNum}/${encodeURIComponent(actor)}`);
           let text = data.log || '(empty log)';
           if (last30 && data.log) {
             const lines = text.trimEnd().split('\n');
-            if (lines.length > 30) {
-              text = lines.slice(-30).join('\n');
-            }
+            if (lines.length > 30) text = lines.slice(-30).join('\n');
           }
           preEl.textContent = text;
           preEl.scrollTop = preEl.scrollHeight;
@@ -741,7 +1010,7 @@
         const fromPS = document.getElementById('from-ps').value || '0';
         const toPS = document.getElementById('to-ps').value || '0';
         const container = document.getElementById('diff-container');
-        const data = await fetchJSON(`/api/changes/${encodeURIComponent(changeID)}/diff?from=${fromPS}&to=${toPS}`);
+        const data = await fetchJSON(`${apiBase()}/diff?from=${fromPS}&to=${toPS}`);
         if (!data.diff) {
           container.innerHTML = '<div style="color: var(--color-text-secondary);">No diff available for selected patchsets.</div>';
           return;
@@ -787,7 +1056,6 @@
         syncDescAria(false);
       });
 
-      // Native <dialog> confirmation flow
       const dialog = document.getElementById('confirm-dialog');
       function openOverrideDialog(score) {
         if (!descInput.checkValidity()) {
@@ -810,44 +1078,75 @@
         const choice = dialog.returnValue;
         dialog.returnValue = '';
         if (choice !== 'confirm') return;
-
         try {
-          const res = await fetchJSON(`/api/changes/${encodeURIComponent(changeID)}/override`, {
+          const res = await fetchJSON(`${apiBase()}/override`, {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-HGerrit-Token': token
-            },
+            headers: writeHeaders(),
             body: JSON.stringify({
               score: pendingScore,
               description: descInput.value.trim()
             })
           });
-          const banner = document.getElementById('status-banner');
-          banner.textContent = res.auto_close
+          document.getElementById('status-banner-text').textContent = res.auto_close
             ? `Human-Override applied (state: ${res.change.state}). Arbitration server has exited.`
             : `Human-Override applied (state: ${res.change.state}).`;
-          banner.classList.add('show');
+          document.getElementById('status-banner').classList.add('show');
+          descInput.value = '';
+          descInput.classList.remove('user-invalid-fallback');
+          syncDescAria(false);
           if (!res.auto_close) {
-            await loadState(false);
+            await loadDetail(false);
           }
         } catch (err) {
           alert('Override failed: ' + err.message);
         }
       });
 
+      // Search Filter & quick chips
+      const searchEl = document.getElementById('search-input');
+      const chips = [...document.querySelectorAll('.chip')];
+      function applySearch(q, syncInput = true) {
+        searchQuery = q;
+        if (syncInput) searchEl.value = q;
+        chips.forEach((chip) => {
+          chip.classList.toggle('active', chip.dataset.query === q.trim());
+        });
+        renderChangesTable();
+      }
+      searchEl.addEventListener('input', () => applySearch(searchEl.value, false));
+      chips.forEach((chip) => {
+        chip.addEventListener('click', () => applySearch(chip.dataset.query, true));
+      });
+
+      document.getElementById('back-home-btn').addEventListener('click', () => {
+        window.location.hash = '#/';
+      });
+      document.getElementById('home-refresh-btn').addEventListener('click', loadHomeChanges);
       document.getElementById('from-ps').addEventListener('change', loadDiff);
       document.getElementById('to-ps').addEventListener('change', loadDiff);
-      document.getElementById('refresh-btn').addEventListener('click', () => loadState(true));
+      document.getElementById('refresh-btn').addEventListener('click', () => loadDetail(true));
+      document.getElementById('cross-repo-dismiss').addEventListener('click', () => {
+        document.getElementById('cross-repo-banner').classList.remove('show');
+      });
 
-      function connectSSE() {
-        if (!changeID) return;
-        const es = new EventSource(`/api/changes/${encodeURIComponent(changeID)}/events`);
-        es.addEventListener('log', (e) => {
-          const ev = JSON.parse(e.data);
-          const key = `${ev.patchset}:${ev.actor}`;
-          const prev = liveLogs.get(key) || '';
-          const next = prev + (ev.data?.text || '');
+      function showCrossRepoAlert(repoID, repoName, changeID) {
+        if (activeRepoID === repoID && activeChangeID === changeID) return;
+        const banner = document.getElementById('cross-repo-banner');
+        document.getElementById('cross-repo-text').textContent =
+          `NEEDS_HUMAN escalation in ${repoName || repoID} (${changeID})`;
+        document.getElementById('cross-repo-jump').href =
+          `#/repo/${encodeURIComponent(repoID)}/change/${encodeURIComponent(changeID)}`;
+        banner.classList.add('show');
+      }
+
+      function connectDaemonSSE() {
+        if (sseSource) sseSource.close();
+        sseSource = new EventSource('/api/events');
+        sseSource.addEventListener('log', (e) => {
+          const ge = JSON.parse(e.data);
+          const ev = ge.event || {};
+          const key = `${ge.repo_id}:${ev.change_id}:${ev.patchset}:${ev.actor}`;
+          const next = (liveLogs.get(key) || '') + (ev.data?.text || '');
           liveLogs.set(key, next);
           const pre = document.querySelector(`pre[data-live-key="${CSS.escape(key)}"]`);
           if (pre) {
@@ -856,14 +1155,101 @@
           }
         });
         for (const evType of ['state', 'vote', 'thread', 'patchset', 'run_status']) {
-          es.addEventListener(evType, () => {
-            loadState(evType === 'patchset');
+          sseSource.addEventListener(evType, (e) => {
+            const ge = JSON.parse(e.data);
+            const ev = ge.event || {};
+            if (evType === 'state' && ev.data?.state === 'NEEDS_HUMAN') {
+              showCrossRepoAlert(ge.repo_id, ge.repo_name, ev.change_id);
+            }
+            if (activeChangeID) {
+              if (ge.repo_id === activeRepoID && ev.change_id === activeChangeID) {
+                loadDetail(evType === 'patchset');
+              }
+            } else {
+              loadHomeChanges();
+            }
           });
         }
       }
 
-      loadState(true).then(connectSSE).catch((err) => {
-        document.getElementById('change-title').textContent = 'Error: ' + err.message;
+      function connectStandaloneSSE() {
+        if (sseSource) sseSource.close();
+        sseSource = new EventSource(`/api/changes/${encodeURIComponent(activeChangeID)}/events`);
+        sseSource.addEventListener('log', (e) => {
+          const ev = JSON.parse(e.data);
+          const key = `:${ev.change_id}:${ev.patchset}:${ev.actor}`;
+          const next = (liveLogs.get(key) || '') + (ev.data?.text || '');
+          liveLogs.set(key, next);
+          const pre = document.querySelector(`pre[data-live-key="${CSS.escape(key)}"]`);
+          if (pre) {
+            pre.textContent = next;
+            pre.scrollTop = pre.scrollHeight;
+          }
+        });
+        for (const evType of ['state', 'vote', 'thread', 'patchset', 'run_status']) {
+          sseSource.addEventListener(evType, () => loadDetail(evType === 'patchset'));
+        }
+      }
+
+      async function navigate() {
+        document.getElementById('status-banner').classList.remove('show');
+        if (!daemonMode) {
+          activeRepoID = '';
+          activeChangeID = standaloneChangeID;
+          if (!activeChangeID) {
+            document.getElementById('page-title').textContent = 'Missing ?change=<id>';
+            return;
+          }
+          await loadDetail(true);
+          return;
+        }
+        const route = parseHashRoute();
+        if (route) {
+          activeRepoID = route.repoID;
+          activeChangeID = route.changeID;
+          await loadDetail(true);
+        } else {
+          activeRepoID = '';
+          activeChangeID = '';
+          await loadHomeChanges();
+        }
+      }
+
+      async function boot() {
+        try {
+          if (standaloneChangeID && !params.get('repo')) {
+            // Try daemon list first; fall back to standalone if /api/changes is not mounted.
+            const probe = await fetch('/api/changes', { credentials: 'same-origin' });
+            if (probe.ok) {
+              const probeData = await probe.json();
+              if (probeData.mode === 'daemon') {
+                daemonMode = true;
+                aggregatedChanges = probeData.changes || [];
+              }
+            }
+          } else {
+            const data = await fetchJSON('/api/changes');
+            if (data.mode === 'daemon') {
+              daemonMode = true;
+              aggregatedChanges = data.changes || [];
+            }
+          }
+        } catch (_) {
+          daemonMode = false;
+        }
+
+        if (daemonMode) {
+          window.addEventListener('hashchange', navigate);
+          connectDaemonSSE();
+          await navigate();
+        } else {
+          await navigate();
+          if (activeChangeID) connectStandaloneSSE();
+        }
+      }
+
+      boot().catch((err) => {
+        document.getElementById('page-title').textContent = 'Error: ' + err.message;
       });
     })();
   </script>

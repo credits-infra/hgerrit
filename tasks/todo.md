@@ -323,11 +323,11 @@
 ### Task 5.6: Multi-repo Gerrit Web UI (`internal/web/assets/index.html`)
 **Description:** Upgrade single-file offline `index.html` with Gerrit Changes table, Search Filter (`status:`, `repo:`, `is:open`, `actor:`, fuzzy match) + quick chips, breadcrumb detail view, Cookie `fetch` credentials, and global SSE alert banner, syncing `docs/web-ui.md`.
 **Acceptance criteria:**
-- [ ] Home view renders aggregated Changes table with `NEEDS_HUMAN` pinned and Search Filter + chips
-- [ ] Zero external `http://`/`https://` `<script>` or `<link>` references remain
-- [ ] Detail view works identically in both daemon multi-repo mode and standalone mode
+- [x] Home view renders aggregated Changes table with `NEEDS_HUMAN` pinned and Search Filter + chips
+- [x] Zero external `http://`/`https://` `<script>` or `<link>` references remain
+- [x] Detail view works identically in both daemon multi-repo mode and standalone mode
 **Verification:**
-- [ ] `go test -race -v ./internal/web/... && go build ./...`
+- [x] `go test -race -v ./internal/web/... && go build ./...`
 **Dependencies:** Task 5.5
 **Files likely touched:** `internal/web/assets/index.html`, `internal/web/server_test.go`, `docs/web-ui.md`
 **Estimated scope:** Small (3 files)
