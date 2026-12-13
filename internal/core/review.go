@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/endcredits/hgerrit/internal/config"
 	"github.com/endcredits/hgerrit/internal/gitx"
 	"github.com/endcredits/hgerrit/internal/runner"
 	"github.com/endcredits/hgerrit/internal/store"
@@ -215,33 +214,20 @@ func (e *Engine) Vote(ctx context.Context, actor, changeID string, score int, de
 }
 
 func (e *Engine) markSubagentRunDone(ctx context.Context, changeID string, psNum int, actor string) {
-	runs, err := e.Store.ListReviewerRuns(ctx, changeID, psNum)
-	if err != nil {
+	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+
+	updated, durationMs, err := e.Store.MarkSubagentRunDone(bgCtx, changeID, psNum, actor, time.Now().UTC())
+	if err != nil || !updated {
 		return
 	}
-	for _, r := range runs {
-		if r.Actor != actor || r.Driver != config.DriverSubagent || r.Status == "DONE" || r.Skipped {
-			continue
-		}
-		now := time.Now().UTC()
-		r.Status = "DONE"
-		r.FinishedAt = now.Format(time.RFC3339Nano)
-		if startedAt, parseErr := time.Parse(time.RFC3339Nano, r.StartedAt); parseErr == nil {
-			if dur := now.Sub(startedAt).Milliseconds(); dur >= 0 {
-				r.DurationMs = dur
-			}
-		}
-		if _, err := e.Store.UpsertReviewerRun(ctx, r); err == nil {
-			e.Broker.Publish(runner.Event{
-				ChangeID: changeID,
-				Type:     runner.EventRunStatus,
-				Actor:    actor,
-				Patchset: psNum,
-				Data:     map[string]any{"status": "DONE", "duration_ms": r.DurationMs},
-			})
-		}
-		return
-	}
+	e.Broker.Publish(runner.Event{
+		ChangeID: changeID,
+		Type:     runner.EventRunStatus,
+		Actor:    actor,
+		Patchset: psNum,
+		Data:     map[string]any{"status": "DONE", "duration_ms": durationMs},
+	})
 }
 
 // SkipReviewer marks targetActor as skipped on the current patchset and re-evaluates quorum.

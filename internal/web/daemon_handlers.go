@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/endcredits/hgerrit/internal/daemon"
+	"github.com/endcredits/hgerrit/internal/mcp"
 )
 
 func (s *Server) mountDaemonRoutes(mux *http.ServeMux) {
@@ -20,14 +21,14 @@ func (s *Server) mountDaemonRoutes(mux *http.ServeMux) {
 
 func requireLoopbackAPI(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !isLoopbackHTTPRequestHost(r.Host) {
+		if !mcp.IsLoopbackHostHeader(r.Host) {
 			writeJSONError(w, http.StatusForbidden, "non-loopback Host header is not allowed")
 			return
 		}
 		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
 			u, err := url.Parse(origin)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !isLoopbackHostName(u.Hostname()) {
-				writeJSONError(w, http.StatusForbidden, "non-loopback Origin header is not allowed")
+			if err != nil || !strings.EqualFold(u.Scheme, "http") || !sameHTTPOriginHost(u.Host, r.Host) {
+				writeJSONError(w, http.StatusForbidden, "cross-origin request is not allowed")
 				return
 			}
 		}
@@ -35,21 +36,33 @@ func requireLoopbackAPI(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func isLoopbackHTTPRequestHost(hostHeader string) bool {
-	if hostHeader == "" {
-		return true
+func sameHTTPOriginHost(originHost, reqHost string) bool {
+	h1, p1, ok1 := splitHTTPHostPort(originHost)
+	h2, p2, ok2 := splitHTTPHostPort(reqHost)
+	if !ok1 || !ok2 {
+		return false
 	}
-	host := hostHeader
-	if strings.HasPrefix(host, "[") {
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		} else {
-			host = strings.Trim(host, "[]")
+	return strings.EqualFold(h1, h2) && p1 == p2
+}
+
+func splitHTTPHostPort(hp string) (host, port string, ok bool) {
+	hp = strings.TrimSpace(hp)
+	if hp == "" {
+		return "", "", false
+	}
+	if strings.HasPrefix(hp, "[") {
+		if h, p, err := net.SplitHostPort(hp); err == nil {
+			return h, p, true
 		}
-	} else if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
+		if strings.HasSuffix(hp, "]") {
+			return hp[1 : len(hp)-1], "80", true
+		}
+		return "", "", false
 	}
-	return isLoopbackHostName(host)
+	if h, p, err := net.SplitHostPort(hp); err == nil {
+		return h, p, true
+	}
+	return hp, "80", true
 }
 
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {

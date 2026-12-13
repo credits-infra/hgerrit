@@ -150,6 +150,7 @@ func TestSubagentVoteMarksReviewerRunDone(t *testing.T) {
 		Reviewers: []config.ReviewerConfig{
 			{Actor: "neon", Driver: config.DriverSubagent},
 			{Actor: "hydrogen", Driver: config.DriverSubagent},
+			{Actor: "sub3", Driver: config.DriverSubagent},
 		},
 	}
 	eng, repo := setupTestEngine(t, cfg)
@@ -185,5 +186,38 @@ func TestSubagentVoteMarksReviewerRunDone(t *testing.T) {
 	}
 	if byActor["hydrogen"] != "PENDING" {
 		t.Fatalf("expected hydrogen subagent run status PENDING before Vote, got %q", byActor["hydrogen"])
+	}
+
+	// Skipping a subagent run must NOT be overwritten if Vote/markSubagentRunDone runs afterward.
+	if err := eng.Store.MarkReviewerSkipped(ctx, ch.ID, 1, "hydrogen"); err != nil {
+		t.Fatal(err)
+	}
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	eng.markSubagentRunDone(canceledCtx, ch.ID, 1, "hydrogen")
+	runsAfterSkip, err := eng.Store.ListReviewerRuns(ctx, ch.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range runsAfterSkip {
+		if r.Actor == "hydrogen" && (!r.Skipped || r.Status != "SKIPPED") {
+			t.Fatalf("expected skipped hydrogen run not to be resurrected by markSubagentRunDone, got %+v", r)
+		}
+	}
+
+	// Verify canceled caller context still transitions an unskipped pending subagent run to DONE.
+	eng.markSubagentRunDone(canceledCtx, ch.ID, 1, "sub3")
+	runsAfterCanceled, err := eng.Store.ListReviewerRuns(ctx, ch.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundSub3Done := false
+	for _, r := range runsAfterCanceled {
+		if r.Actor == "sub3" && r.Status == "DONE" {
+			foundSub3Done = true
+		}
+	}
+	if !foundSub3Done {
+		t.Fatalf("expected canceled caller context to still mark sub3 DONE, got %+v", runsAfterCanceled)
 	}
 }

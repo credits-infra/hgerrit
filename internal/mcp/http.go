@@ -86,7 +86,7 @@ func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeHTTPErrorJSON(w, http.StatusForbidden, "Origin header is not allowed on /mcp")
 		return
 	}
-	if !isLoopbackHostHeader(r.Host) {
+	if !IsLoopbackHostHeader(r.Host) {
 		writeHTTPErrorJSON(w, http.StatusForbidden, "non-loopback Host header is not allowed on /mcp")
 		return
 	}
@@ -476,23 +476,31 @@ func newSessionID() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
-func isLoopbackHostHeader(hostHeader string) bool {
-	if hostHeader == "" {
-		return true
-	}
-	host := hostHeader
-	if strings.HasPrefix(host, "[") {
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		} else {
-			host = strings.Trim(host, "[]")
-		}
-	} else if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
+// IsLoopbackHostName reports whether host is localhost or a loopback IP literal.
+func IsLoopbackHostName(host string) bool {
 	if strings.EqualFold(host, "localhost") {
 		return true
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// IsLoopbackHostHeader reports whether an HTTP Host header names localhost, 127.0.0.1, or [::1].
+// Empty Host headers are rejected.
+func IsLoopbackHostHeader(hostHeader string) bool {
+	hostHeader = strings.TrimSpace(hostHeader)
+	if hostHeader == "" {
+		return false
+	}
+	host := hostHeader
+	if strings.HasPrefix(host, "[") {
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		} else if strings.HasSuffix(host, "]") {
+			host = host[1 : len(host)-1]
+		}
+	} else if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return IsLoopbackHostName(host)
 }

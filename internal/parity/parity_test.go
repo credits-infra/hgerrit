@@ -388,9 +388,15 @@ func normalizeValue(v any, changeID string) any {
 		out := make(map[string]any, len(val))
 		for k, item := range val {
 			switch k {
-			case "created_at", "updated_at", "started_at", "finished_at", "duration_ms",
+			case "created_at", "updated_at", "started_at", "finished_at",
 				"base_sha", "commit_sha", "worktree_path", "log_path", "worktree":
 				out[k] = "<NORMALIZED>"
+			case "duration_ms":
+				if drv, _ := val["driver"].(string); drv == "subagent" {
+					out[k] = "<NORMALIZED>"
+				} else {
+					out[k] = normalizeValue(item, changeID)
+				}
 			default:
 				out[k] = normalizeValue(item, changeID)
 			}

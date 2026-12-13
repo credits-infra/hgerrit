@@ -666,6 +666,7 @@
       let activeChangeID = '';
       let lastHeaderChangeKey = '';
       let lastHeaderCurrentPS = 0;
+      let detailRequestSeq = 0;
       let diffRequestSeq = 0;
       let aggregatedChanges = [];
       let searchQuery = '';
@@ -844,8 +845,12 @@
       }
 
       async function loadDetail(reloadDiff = false) {
+        const reqSeq = ++detailRequestSeq;
+        const reqRepo = activeRepoID;
+        const reqChange = activeChangeID;
         setViewMode(true);
         const payload = await fetchJSON(apiBase());
+        if (reqSeq !== detailRequestSeq || reqRepo !== activeRepoID || reqChange !== activeChangeID) return;
         const detail = payload.detail;
         renderDetailHeader(detail, payload);
         renderVotes(detail);
@@ -1120,6 +1125,8 @@
 
       async function loadDiff() {
         const reqSeq = ++diffRequestSeq;
+        const reqRepo = activeRepoID;
+        const reqChange = activeChangeID;
         const fromPS = document.getElementById('from-ps').value || '0';
         const toPS = document.getElementById('to-ps').value || '0';
         const container = document.getElementById('diff-container');
@@ -1128,11 +1135,11 @@
         try {
           data = await fetchJSON(`${apiBase()}/diff?from=${fromPS}&to=${toPS}&stats_only=1`);
         } catch (err) {
-          if (reqSeq !== diffRequestSeq) return;
+          if (reqSeq !== diffRequestSeq || reqRepo !== activeRepoID || reqChange !== activeChangeID) return;
           container.innerHTML = `<div style="color: #cf1322;">Failed to load diff: ${escapeHTML(err.message)}</div>`;
           return;
         }
-        if (reqSeq !== diffRequestSeq) return;
+        if (reqSeq !== diffRequestSeq || reqRepo !== activeRepoID || reqChange !== activeChangeID) return;
         const stats = data.stats || [];
         if (stats.length === 0) {
           container.innerHTML = '<div style="color: var(--color-text-secondary);">No diff available for selected patchsets.</div>';
@@ -1410,6 +1417,8 @@
 
       async function navigate() {
         document.getElementById('status-banner').classList.remove('show');
+        ++detailRequestSeq;
+        ++diffRequestSeq;
         liveLogs.clear();
         const route = parseHashRoute();
         if (route) {

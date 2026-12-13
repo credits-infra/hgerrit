@@ -518,6 +518,44 @@ func (s *Store) ListReviewerRuns(ctx context.Context, changeID string, psNum int
 	return out, rows.Err()
 }
 
+// MarkSubagentRunDone atomically transitions a pending subagent reviewer run to DONE
+// without overwriting rows concurrently marked SKIPPED or already DONE.
+func (s *Store) MarkSubagentRunDone(ctx context.Context, changeID string, psNum int, actor string, finishedAt time.Time) (updated bool, durationMs int64, err error) {
+	finishedStr := finishedAt.UTC().Format(time.RFC3339Nano)
+	err = s.WithImmediateTx(ctx, func(tx *Tx) error {
+		var startedStr string
+		scanErr := tx.QueryRowContext(ctx,
+			`SELECT started_at FROM reviewer_runs
+			 WHERE change_id = ? AND ps_num = ? AND actor = ? AND driver = 'subagent' AND skipped = 0 AND status <> 'DONE'`,
+			changeID, psNum, actor,
+		).Scan(&startedStr)
+		if errors.Is(scanErr, sql.ErrNoRows) {
+			return nil
+		}
+		if scanErr != nil {
+			return scanErr
+		}
+		if startedAt, parseErr := time.Parse(time.RFC3339Nano, startedStr); parseErr == nil {
+			if dur := finishedAt.UTC().Sub(startedAt).Milliseconds(); dur >= 0 {
+				durationMs = dur
+			}
+		}
+		res, execErr := tx.ExecContext(ctx,
+			`UPDATE reviewer_runs
+			 SET status = 'DONE', finished_at = ?, duration_ms = ?
+			 WHERE change_id = ? AND ps_num = ? AND actor = ? AND driver = 'subagent' AND skipped = 0 AND status <> 'DONE'`,
+			finishedStr, durationMs, changeID, psNum, actor,
+		)
+		if execErr != nil {
+			return execErr
+		}
+		affected, _ := res.RowsAffected()
+		updated = affected > 0
+		return nil
+	})
+	return updated, durationMs, err
+}
+
 func (s *Store) MarkReviewerSkipped(ctx context.Context, changeID string, psNum int, actor string) error {
 	return s.WithImmediateTx(ctx, func(tx *Tx) error {
 		now := nowRFC3339()

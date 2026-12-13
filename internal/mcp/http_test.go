@@ -135,6 +135,17 @@ func TestHTTPMCPEndpointValidationAndSessionLifecycle(t *testing.T) {
 		t.Fatalf("expected 403 for non-loopback Host header, got %d", hostResp.StatusCode)
 	}
 
+	for _, validHost := range []string{"[::1]", "[::1]:18080", "localhost:18080", "127.0.0.1"} {
+		if !IsLoopbackHostHeader(validHost) {
+			t.Fatalf("expected IsLoopbackHostHeader(%q) to return true", validHost)
+		}
+	}
+	for _, invalidHost := range []string{"", "   ", "evil.example:18080", "[::1", "192.168.1.10:18080"} {
+		if IsLoopbackHostHeader(invalidHost) {
+			t.Fatalf("expected IsLoopbackHostHeader(%q) to return false", invalidHost)
+		}
+	}
+
 	ctReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp/reviewer/pi", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 	ctReq.Header.Set("Content-Type", "text/plain")
 	ctResp, err := http.DefaultClient.Do(ctReq)
