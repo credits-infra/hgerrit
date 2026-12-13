@@ -1,7 +1,6 @@
 package web
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,11 +16,7 @@ func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleRoot)
 	mux.HandleFunc("/assets/", s.handleAssets)
-	if s.daemonMode {
-		s.mountDaemonRoutes(mux)
-	} else {
-		mux.HandleFunc("/api/changes/", s.handleChangesAPI)
-	}
+	s.mountDaemonRoutes(mux)
 	return mux
 }
 
@@ -63,66 +58,6 @@ func (s *Server) handleAssets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.uiFS.ServeHTTP(w, r)
-}
-
-func (s *Server) handleChangesAPI(w http.ResponseWriter, r *http.Request) {
-	trimmed := strings.TrimPrefix(r.URL.Path, "/api/changes/")
-	parts := strings.Split(strings.Trim(trimmed, "/"), "/")
-	if len(parts) == 0 || parts[0] == "" {
-		writeJSONError(w, http.StatusNotFound, "missing change id")
-		return
-	}
-	changeID := parts[0]
-
-	if len(parts) == 1 && r.Method == http.MethodGet {
-		s.handleGetChange(w, r, changeID)
-		return
-	}
-
-	if len(parts) == 2 {
-		switch {
-		case parts[1] == "diff" && r.Method == http.MethodGet:
-			s.handleGetDiff(w, r, changeID)
-			return
-		case parts[1] == "events" && r.Method == http.MethodGet:
-			s.handleSSE(w, r, changeID)
-			return
-		case parts[1] == "override" && r.Method == http.MethodPost:
-			s.handleOverride(w, r, changeID)
-			return
-		case parts[1] == "reviewer-skip" && r.Method == http.MethodPost:
-			s.handleReviewerSkip(w, r, changeID)
-			return
-		}
-	}
-
-	if len(parts) == 4 && parts[1] == "logs" && r.Method == http.MethodGet {
-		psNum, err := strconv.Atoi(parts[2])
-		if err != nil || psNum < 1 {
-			writeJSONError(w, http.StatusBadRequest, "invalid patchset number")
-			return
-		}
-		s.handleGetLog(w, changeID, psNum, parts[3])
-		return
-	}
-
-	writeJSONError(w, http.StatusNotFound, "unknown endpoint")
-}
-
-func (s *Server) handleGetChange(w http.ResponseWriter, r *http.Request, changeID string) {
-	detail, err := s.engine.GetChangeDetail(r.Context(), changeID)
-	if err != nil {
-		writeJSONError(w, http.StatusNotFound, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"detail": detail,
-		"watch":  s.opts.Watch,
-	})
-}
-
-func (s *Server) handleGetDiff(w http.ResponseWriter, r *http.Request, changeID string) {
-	serveChangeDiff(w, r, s.engine, changeID)
 }
 
 func serveChangeDiff(w http.ResponseWriter, r *http.Request, eng *core.Engine, changeID string) {
@@ -200,10 +135,6 @@ func serveChangeDiff(w http.ResponseWriter, r *http.Request, eng *core.Engine, c
 	})
 }
 
-func (s *Server) handleGetLog(w http.ResponseWriter, changeID string, psNum int, actor string) {
-	serveChangeLog(w, s.engine.Git.GitCommonDir, changeID, psNum, actor)
-}
-
 func serveChangeLog(w http.ResponseWriter, gitCommonDir, changeID string, psNum int, actor string) {
 	if strings.Contains(actor, "/") || strings.Contains(actor, "..") {
 		writeJSONError(w, http.StatusBadRequest, "invalid actor name")
@@ -220,14 +151,6 @@ func serveChangeLog(w http.ResponseWriter, gitCommonDir, changeID string, psNum 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"log": string(data), "exists": true})
-}
-
-func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request, changeID string) {
-	streamSSE(w, r, func() (<-chan runner.Event, func()) {
-		return s.engine.Broker.Subscribe(changeID)
-	}, func(ev runner.Event) string {
-		return ev.Type
-	})
 }
 
 func streamSSE[T any](w http.ResponseWriter, r *http.Request, subscribe func() (<-chan T, func()), eventType func(T) string) {
@@ -283,54 +206,6 @@ func decodeReviewerSkipRequest(r *http.Request) (string, error) {
 		return "", err
 	}
 	return req.Actor, nil
-}
-
-func (s *Server) handleOverride(w http.ResponseWriter, r *http.Request, changeID string) {
-	if !s.validateToken(r) {
-		writeJSONError(w, http.StatusUnauthorized, "invalid or missing web token")
-		return
-	}
-	score, desc, err := decodeOverrideRequest(r)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON: %v", err))
-		return
-	}
-	ch, err := s.engine.HumanOverride(r.Context(), "human-web", changeID, score, desc)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"change":     ch,
-		"auto_close": !s.opts.Watch,
-	})
-	if flusher, ok := w.(http.Flusher); ok {
-		flusher.Flush()
-	}
-
-	if !s.opts.Watch {
-		go func() {
-			_ = s.Shutdown(context.Background())
-		}()
-	}
-}
-
-func (s *Server) handleReviewerSkip(w http.ResponseWriter, r *http.Request, changeID string) {
-	if !s.validateToken(r) {
-		writeJSONError(w, http.StatusUnauthorized, "invalid or missing web token")
-		return
-	}
-	actor, err := decodeReviewerSkipRequest(r)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON: %v", err))
-		return
-	}
-	ch, err := s.engine.SkipReviewer(r.Context(), "human-web", changeID, actor)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"change": ch})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

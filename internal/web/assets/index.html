@@ -641,10 +641,8 @@
   <script>
     (() => {
       const params = new URLSearchParams(window.location.search);
-      const standaloneChangeID = params.get('change') || '';
       const token = params.get('token') || '';
 
-      let daemonMode = false;
       let activeRepoID = '';
       let activeChangeID = '';
       let aggregatedChanges = [];
@@ -702,10 +700,7 @@
       }
 
       function apiBase() {
-        if (daemonMode) {
-          return `/api/repos/${encodeURIComponent(activeRepoID)}/changes/${encodeURIComponent(activeChangeID)}`;
-        }
-        return `/api/changes/${encodeURIComponent(activeChangeID)}`;
+        return `/api/repos/${encodeURIComponent(activeRepoID)}/changes/${encodeURIComponent(activeChangeID)}`;
       }
 
       function parseHashRoute() {
@@ -725,15 +720,15 @@
       function setViewMode(isDetail) {
         document.body.classList.toggle('home-mode', !isDetail);
         document.getElementById('home-view').hidden = isDetail;
-        document.getElementById('home-controls').hidden = isDetail || !daemonMode;
+        document.getElementById('home-controls').hidden = isDetail;
         document.getElementById('detail-view').hidden = !isDetail;
         document.getElementById('detail-controls').hidden = !isDetail;
         document.getElementById('override-bar').hidden = !isDetail;
-        document.getElementById('back-home-btn').hidden = !isDetail || !daemonMode;
+        document.getElementById('back-home-btn').hidden = !isDetail;
         document.getElementById('change-id-badge').hidden = !isDetail;
         document.getElementById('state-badge').hidden = !isDetail;
         document.getElementById('round-badge').hidden = !isDetail;
-        document.getElementById('repo-badge').hidden = !isDetail || !daemonMode;
+        document.getElementById('repo-badge').hidden = !isDetail;
       }
 
       // Client-side search filter supporting status:, repo:, is:open, is:closed, actor:, and fuzzy text.
@@ -848,14 +843,10 @@
         st.className = stateTagClass(ch.state);
         document.getElementById('round-badge').textContent = `Round ${ch.round}/${detail.max_rounds}`;
 
-        if (daemonMode) {
-          const rb = document.getElementById('repo-badge');
-          rb.textContent = payload.repo_name || activeRepoID;
-          rb.hidden = false;
-          document.getElementById('mode-badge').textContent = 'DAEMON (SSE)';
-        } else {
-          document.getElementById('mode-badge').textContent = payload.watch ? 'WATCH (SSE)' : 'ARBITRATION';
-        }
+        const rb = document.getElementById('repo-badge');
+        rb.textContent = payload.repo_name || activeRepoID;
+        rb.hidden = false;
+        document.getElementById('mode-badge').textContent = 'DAEMON (SSE)';
 
         const fromSel = document.getElementById('from-ps');
         const toSel = document.getElementById('to-ps');
@@ -1368,37 +1359,8 @@
         }
       }
 
-      function connectStandaloneSSE() {
-        if (sseSource) sseSource.close();
-        sseSource = new EventSource(`/api/changes/${encodeURIComponent(activeChangeID)}/events`);
-        sseSource.addEventListener('log', (e) => {
-          const ev = JSON.parse(e.data);
-          const key = `:${ev.change_id}:${ev.patchset}:${ev.actor}`;
-          const next = (liveLogs.get(key) || '') + (ev.data?.text || '');
-          liveLogs.set(key, next);
-          const pre = document.querySelector(`pre[data-live-key="${CSS.escape(key)}"]`);
-          if (pre) {
-            pre.textContent = next;
-            pre.scrollTop = pre.scrollHeight;
-          }
-        });
-        for (const evType of ['state', 'vote', 'thread', 'patchset', 'run_status']) {
-          sseSource.addEventListener(evType, () => loadDetail(evType === 'patchset'));
-        }
-      }
-
       async function navigate() {
         document.getElementById('status-banner').classList.remove('show');
-        if (!daemonMode) {
-          activeRepoID = '';
-          activeChangeID = standaloneChangeID;
-          if (!activeChangeID) {
-            document.getElementById('page-title').textContent = 'Missing ?change=<id>';
-            return;
-          }
-          await loadDetail(true);
-          return;
-        }
         const route = parseHashRoute();
         if (route) {
           activeRepoID = route.repoID;
@@ -1412,36 +1374,11 @@
       }
 
       async function boot() {
-        try {
-          if (standaloneChangeID && !params.get('repo')) {
-            // Try daemon list first; fall back to standalone if /api/changes is not mounted.
-            const probe = await fetch('/api/changes', { credentials: 'same-origin' });
-            if (probe.ok) {
-              const probeData = await probe.json();
-              if (probeData.mode === 'daemon') {
-                daemonMode = true;
-                aggregatedChanges = probeData.changes || [];
-              }
-            }
-          } else {
-            const data = await fetchJSON('/api/changes');
-            if (data.mode === 'daemon') {
-              daemonMode = true;
-              aggregatedChanges = data.changes || [];
-            }
-          }
-        } catch (_) {
-          daemonMode = false;
-        }
-
-        if (daemonMode) {
-          window.addEventListener('hashchange', navigate);
-          connectDaemonSSE();
-          await navigate();
-        } else {
-          await navigate();
-          if (activeChangeID) connectStandaloneSSE();
-        }
+        const data = await fetchJSON('/api/changes');
+        aggregatedChanges = data.changes || [];
+        window.addEventListener('hashchange', navigate);
+        connectDaemonSSE();
+        await navigate();
       }
 
       boot().catch((err) => {

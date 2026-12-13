@@ -253,18 +253,26 @@ reviewers:
 		t.Fatalf("expected NEEDS_HUMAN, got %s err=%v", ch.State, err)
 	}
 
-	// Launch on-demand arbitration Web UI and submit Human-Override +1 with valid token.
-	srv, err := web.NewServer(eng, web.Options{ChangeID: ch.ID, Watch: false})
+	// Launch Daemon Web UI and submit Human-Override +1 with valid token.
+	pool := daemon.NewPool(filepath.Join(t.TempDir(), "repos.json"), time.Minute)
+	defer pool.Close()
+	re, err := pool.GetOrLoad(ctx, repo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	url, err := srv.Start(ctx)
+	srv, err := web.NewDaemonServer(pool, web.DaemonOptions{
+		ListenAddr: "127.0.0.1:0",
+		TokenPath:  filepath.Join(t.TempDir(), "ui.token"),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseURL := strings.Split(url, "/?")[0]
+	baseURL, err := srv.Start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	req, _ := http.NewRequest(http.MethodPost, baseURL+"/api/changes/"+ch.ID+"/override", bytes.NewBufferString(`{"score":1,"description":"approved by human"}`))
+	req, _ := http.NewRequest(http.MethodPost, baseURL+"/api/repos/"+re.RepoID+"/changes/"+ch.ID+"/override", bytes.NewBufferString(`{"score":1,"description":"approved by human"}`))
 	req.Header.Set("X-HGerrit-Token", srv.Token())
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
@@ -276,13 +284,7 @@ reviewers:
 		t.Fatalf("expected 200 OK from Web override, got %d", resp.StatusCode)
 	}
 
-	select {
-	case <-srv.Done():
-	case <-time.After(2 * time.Second):
-		t.Fatal("expected arbitration Web server to exit after Human-Override")
-	}
-
-	finalCh, err := eng.Store.GetChange(ctx, ch.ID)
+	finalCh, err := re.Engine.Store.GetChange(ctx, ch.ID)
 	if err != nil || finalCh.State != core.StateLGTM {
 		t.Fatalf("expected final state LGTM, got %s err=%v", finalCh.State, err)
 	}

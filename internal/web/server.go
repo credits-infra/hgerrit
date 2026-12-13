@@ -15,30 +15,19 @@ import (
 	"sync"
 	"time"
 
-	"github.com/endcredits/hgerrit/internal/core"
 	"github.com/endcredits/hgerrit/internal/daemon"
 	"github.com/endcredits/hgerrit/internal/mcp"
 )
 
-// Options configures the local on-demand Web UI server.
-type Options struct {
-	ChangeID string
-	Watch    bool
-	Port     int
-}
-
-// DaemonOptions configures the persistent multi-repo daemon Web UI server.
+// DaemonOptions configures the persistent multi-repo Daemon Web + MCP server.
 type DaemonOptions struct {
 	ListenAddr string
 	TokenPath  string
 }
 
-// Server serves the local arbitration and watch Web UI over HTTP + SSE.
+// Server serves the persistent multi-repo Web UI, SSE streams, and Streamable HTTP MCP over loopback HTTP.
 type Server struct {
-	engine     *core.Engine
-	opts       Options
 	pool       *daemon.Pool
-	daemonMode bool
 	listenAddr string
 	actualAddr string
 	addrMu     sync.RWMutex
@@ -51,29 +40,6 @@ type Server struct {
 	stopOnce   sync.Once
 	indexHTML  []byte
 	uiFS       http.Handler
-}
-
-// NewServer constructs a Web server with a 32-byte cryptographic random token.
-func NewServer(eng *core.Engine, opts Options) (*Server, error) {
-	token, err := generateToken()
-	if err != nil {
-		return nil, err
-	}
-	indexHTML, assetHandler := newAssetsHandler()
-	s := &Server{
-		engine:     eng,
-		opts:       opts,
-		listenAddr: fmt.Sprintf("127.0.0.1:%d", opts.Port),
-		token:      token,
-		doneCh:     make(chan struct{}),
-		indexHTML:  indexHTML,
-		uiFS:       assetHandler,
-	}
-	s.httpSrv = &http.Server{
-		Handler:           s.routes(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	return s, nil
 }
 
 // NewDaemonServer constructs a persistent multi-repo Web server restricted to loopback addresses;
@@ -99,7 +65,6 @@ func NewDaemonServer(pool *daemon.Pool, opts DaemonOptions) (*Server, error) {
 	indexHTML, assetHandler := newAssetsHandler()
 	s := &Server{
 		pool:       pool,
-		daemonMode: true,
 		listenAddr: opts.ListenAddr,
 		token:      token,
 		tokenPath:  opts.TokenPath,
@@ -187,20 +152,17 @@ func (s *Server) Addr() string {
 	return s.listenAddr
 }
 
-// Start binds localhost and begins serving requests asynchronously.
+// Start binds the configured loopback address, writes ui.token, and begins serving HTTP + MCP requests.
 func (s *Server) Start(ctx context.Context) (string, error) {
-	addr := fmt.Sprintf("127.0.0.1:%d", s.opts.Port)
-	if s.daemonMode {
-		addr = s.listenAddr
-		if addr == "" {
-			addr = "127.0.0.1:18080"
-		}
+	addr := s.listenAddr
+	if addr == "" {
+		addr = "127.0.0.1:18080"
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return "", fmt.Errorf("listen %s: %w", addr, err)
 	}
-	if s.daemonMode && s.tokenPath != "" {
+	if s.tokenPath != "" {
 		if err := writeTokenFile(s.tokenPath, s.token); err != nil {
 			_ = ln.Close()
 			return "", err
@@ -209,9 +171,7 @@ func (s *Server) Start(ctx context.Context) (string, error) {
 	s.addrMu.Lock()
 	s.listener = ln
 	s.actualAddr = ln.Addr().String()
-	if s.daemonMode {
-		s.mcpHandler = mcp.NewHTTPHandler(ctx, s.pool)
-	}
+	s.mcpHandler = mcp.NewHTTPHandler(ctx, s.pool)
 	s.addrMu.Unlock()
 
 	go func() {
@@ -228,11 +188,7 @@ func (s *Server) Start(ctx context.Context) (string, error) {
 		}
 	}()
 
-	if s.daemonMode {
-		return "http://" + s.Addr(), nil
-	}
-	url := fmt.Sprintf("http://%s/?change=%s&token=%s", s.Addr(), s.opts.ChangeID, s.token)
-	return url, nil
+	return "http://" + s.Addr(), nil
 }
 
 // Done is closed once the HTTP server stops.

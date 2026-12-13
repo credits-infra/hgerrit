@@ -22,54 +22,32 @@ import (
 	"github.com/endcredits/hgerrit/internal/actions"
 	"github.com/endcredits/hgerrit/internal/core"
 	"github.com/endcredits/hgerrit/internal/daemon"
-	"github.com/endcredits/hgerrit/internal/mcp"
-	"github.com/endcredits/hgerrit/internal/runner"
 	"github.com/endcredits/hgerrit/internal/web"
 )
 
-// UILauncher starts the local arbitration or watch Web UI.
-type UILauncher func(ctx context.Context, eng *core.Engine, changeID string, watch bool, port int) error
-
-// App implements the hgerrit CLI connector over the shared Action Registry.
+// App implements the hgerrit CLI client routed to the user-level hgerrit daemon via UDS.
 type App struct {
-	Engine     *core.Engine
 	Registry   *actions.Registry
 	SocketPath string
 	In         io.Reader
 	Out        io.Writer
 	ErrOut     io.Writer
 	Guard      *HumanGuard
-	UILauncher UILauncher
 }
 
 type globalFlags struct {
-	jsonMode   bool
-	role       string
-	actor      string
-	standalone bool
-	repo       string
-	socket     string
-	socketSet  bool
+	jsonMode  bool
+	role      string
+	actor     string
+	repo      string
+	socket    string
+	socketSet bool
 }
 
-// NewApp constructs a CLI App from an initialized Engine.
-func NewApp(eng *core.Engine, in io.Reader, out, errOut io.Writer) *App {
-	app := &App{
-		Engine:   eng,
-		Registry: actions.NewRegistry(eng),
-		In:       in,
-		Out:      out,
-		ErrOut:   errOut,
-		Guard:    DefaultHumanGuard(),
-	}
-	app.UILauncher = app.defaultLaunchUI
-	return app
-}
-
-// NewClientApp constructs a thin-client CLI App that routes commands to the daemon UDS
+// NewClientApp constructs a CLI App that routes commands to the daemon UDS
 // without opening a local repository upfront.
 func NewClientApp(socketPath string, in io.Reader, out, errOut io.Writer) *App {
-	app := &App{
+	return &App{
 		Registry:   actions.NewRegistry(nil),
 		SocketPath: socketPath,
 		In:         in,
@@ -77,15 +55,13 @@ func NewClientApp(socketPath string, in io.Reader, out, errOut io.Writer) *App {
 		ErrOut:     errOut,
 		Guard:      DefaultHumanGuard(),
 	}
-	app.UILauncher = app.defaultLaunchUI
-	return app
 }
 
 func (a *App) registry() *actions.Registry {
 	if a.Registry != nil {
 		return a.Registry
 	}
-	return actions.NewRegistry(a.Engine)
+	return actions.NewRegistry(nil)
 }
 
 func (a *App) resolveSocket(flagSocket string) string {
@@ -98,34 +74,9 @@ func (a *App) resolveSocket(flagSocket string) string {
 	return daemon.DefaultSocketPath()
 }
 
-func (a *App) useStandalone(gf globalFlags) bool {
-	if gf.standalone {
-		return true
-	}
-	if gf.socketSet {
-		return false
-	}
-	return a.Engine != nil
-}
-
-func (a *App) ensureEngine(gf globalFlags) (*core.Engine, *actions.Registry, func(), error) {
-	if a.Engine != nil {
-		return a.Engine, a.registry(), func() {}, nil
-	}
-	dir := gf.repo
-	if dir == "" {
-		dir = "."
-	}
-	eng, err := core.OpenEngine(dir)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return eng, actions.NewRegistry(eng), func() { _ = eng.Close() }, nil
-}
-
 func wrapDaemonErr(err error) error {
 	if errors.Is(err, daemon.ErrDaemonUnavailable) {
-		return fmt.Errorf("hgerrit daemon is not running; start it with 'hgerrit daemon' or pass --standalone: %w", err)
+		return fmt.Errorf("hgerrit daemon is not running; start it with 'hgerrit daemon': %w", err)
 	}
 	return err
 }
@@ -138,47 +89,18 @@ func currentWorkingDir() string {
 	return cwd
 }
 
-func (a *App) defaultLaunchUI(ctx context.Context, eng *core.Engine, changeID string, watch bool, port int) error {
-	srv, err := web.NewServer(eng, web.Options{
-		ChangeID: changeID,
-		Watch:    watch,
-		Port:     port,
-	})
-	if err != nil {
-		return err
-	}
-	url, err := srv.Start(ctx)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(a.Out, "hgerrit UI listening at: %s\n", url)
-
-	if os.Getenv("HGERRIT_NO_BROWSER") != "1" {
-		openBrowser(url)
-	}
-
-	select {
-	case <-srv.Done():
-		return nil
-	case <-ctx.Done():
-		_ = srv.Shutdown(context.Background())
-		<-srv.Done()
-		return nil
-	}
-}
-
-func openBrowser(url string) {
+func openBrowser(rawURL string) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.Command("open", url)
+		cmd = exec.Command("open", rawURL)
 	default:
-		cmd = exec.Command("xdg-open", url)
+		cmd = exec.Command("xdg-open", rawURL)
 	}
 	_ = cmd.Start()
 }
 
-// Run parses global flags and dispatches subcommands or auto-mounted registry actions.
+// Run parses global flags and dispatches subcommands or auto-mounted registry actions via daemon UDS.
 func (a *App) Run(ctx context.Context, args []string) error {
 	role := core.RoleHuman
 	actor := "human"
@@ -218,29 +140,6 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	switch sub {
 	case "daemon":
 		return a.runDaemon(ctx, gf, subArgs)
-	case "mcp":
-		if len(subArgs) > 0 && subArgs[0] == "serve" {
-			subArgs = subArgs[1:]
-		}
-		if len(subArgs) > 0 {
-			mcpRest, mcpGF, err := parseGlobalFlags(subArgs)
-			if err != nil {
-				return err
-			}
-			if len(mcpRest) > 0 {
-				return fmt.Errorf("unexpected mcp arguments: %v", mcpRest)
-			}
-			mergeGlobalFlags(&gf, mcpGF)
-			if gf.role != "" {
-				role = gf.role
-			}
-			if gf.actor != "" {
-				actor = gf.actor
-			} else if mcpGF.role != "" && gf.actor == "" {
-				actor = mcpGF.role
-			}
-		}
-		return a.runMCP(ctx, gf, role, actor)
 	case "logs":
 		return a.runLogs(ctx, gf, subArgs)
 	case "ui":
@@ -281,35 +180,6 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return err
 	}
 
-	if a.useStandalone(gf) {
-		_, engReg, cleanup, err := a.ensureEngine(gf)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-
-		inv := actions.Invocation{
-			Channel: actions.ChannelCLI,
-			Role:    role,
-			Actor:   actor,
-		}
-		res, err := engReg.Invoke(ctx, inv, def.Name, input)
-		if err != nil {
-			return err
-		}
-
-		if !gf.jsonMode && def.Name == "export_md" {
-			if m, ok := res.(map[string]any); ok {
-				if md, ok := m["markdown"].(string); ok {
-					_, err := io.WriteString(a.Out, md)
-					return err
-				}
-			}
-		}
-
-		return a.printOutput(res, gf.jsonMode)
-	}
-
 	var argBytes json.RawMessage
 	if input != nil {
 		argBytes, err = json.Marshal(input)
@@ -318,8 +188,9 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		}
 	}
 
-	client := daemon.NewClient(a.resolveSocket(gf.socket))
-	raw, err := client.CallAction(ctx, daemon.RPCRequest{
+	sockPath := a.resolveSocket(gf.socket)
+	client := daemon.NewClient(sockPath)
+	req := daemon.RPCRequest{
 		Cwd:       currentWorkingDir(),
 		Repo:      gf.repo,
 		Channel:   actions.ChannelCLI,
@@ -327,7 +198,11 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		Actor:     actor,
 		Action:    def.Name,
 		Arguments: argBytes,
-	}, nil)
+	}
+	raw, err := client.CallAction(ctx, req, nil)
+	if a.autoStartDaemonIfNeeded(ctx, sockPath, err) {
+		raw, err = client.CallAction(ctx, req, nil)
+	}
 	if err != nil {
 		return wrapDaemonErr(err)
 	}
@@ -343,6 +218,13 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	}
 
 	return a.printRawJSON(raw, gf.jsonMode)
+}
+
+func (a *App) autoStartDaemonIfNeeded(ctx context.Context, socketPath string, err error) bool {
+	if !errors.Is(err, daemon.ErrDaemonUnavailable) || os.Getenv("HGERRIT_NO_AUTOSTART") == "1" {
+		return false
+	}
+	return a.startDetachedDaemon(ctx, true, "127.0.0.1:18080", socketPath, daemon.DefaultIdleTimeout, true) == nil
 }
 
 func (a *App) runDaemon(ctx context.Context, gf globalFlags, args []string) error {
@@ -387,7 +269,7 @@ func (a *App) runDaemon(ctx context.Context, gf globalFlags, args []string) erro
 		return a.runDaemonForeground(ctx, gf.jsonMode, *listenAddr, socketPath, *idleTimeout)
 	}
 
-	return a.startDetachedDaemon(ctx, gf.jsonMode, *listenAddr, socketPath, *idleTimeout)
+	return a.startDetachedDaemon(ctx, gf.jsonMode, *listenAddr, socketPath, *idleTimeout, false)
 }
 
 func (a *App) runDaemonForeground(ctx context.Context, jsonMode bool, listenAddr, socketPath string, idleTimeout time.Duration) error {
@@ -440,6 +322,7 @@ func (a *App) runDaemonForeground(ctx context.Context, jsonMode bool, listenAddr
 		_ = pool.Close()
 		return err
 	}
+	pool.SetMCPBaseURL(webURL)
 	webMu.Lock()
 	webSrv = ws
 	webMu.Unlock()
@@ -456,8 +339,8 @@ func (a *App) runDaemonForeground(ctx context.Context, jsonMode bool, listenAddr
 	if jsonMode {
 		_ = a.printOutput(statusFn(), true)
 	} else {
-		fmt.Fprintf(a.Out, "hgerrit daemon listening\n  PID:    %d\n  Socket: %s\n  Web UI: %s\n  Token:  %s\n",
-			os.Getpid(), socketPath, webURL, tokenPath)
+		fmt.Fprintf(a.Out, "hgerrit daemon listening\n  PID:    %d\n  Socket: %s\n  Web UI: %s\n  MCP:    %s/mcp/{role}/{actor}\n  Token:  %s\n",
+			os.Getpid(), socketPath, webURL, webURL, tokenPath)
 	}
 
 	select {
@@ -475,12 +358,15 @@ func (a *App) runDaemonForeground(ctx context.Context, jsonMode bool, listenAddr
 	return nil
 }
 
-func (a *App) startDetachedDaemon(ctx context.Context, jsonMode bool, listenAddr, socketPath string, idleTimeout time.Duration) error {
+func (a *App) startDetachedDaemon(ctx context.Context, jsonMode bool, listenAddr, socketPath string, idleTimeout time.Duration, quiet bool) error {
 	client := daemon.NewClient(socketPath)
 	pingCtx, cancelPing := context.WithTimeout(ctx, 200*time.Millisecond)
 	err := client.Ping(pingCtx)
 	cancelPing()
 	if err == nil {
+		if quiet {
+			return nil
+		}
 		info, statusErr := client.Status(ctx)
 		if statusErr == nil {
 			if jsonMode {
@@ -542,6 +428,9 @@ func (a *App) startDetachedDaemon(ctx context.Context, jsonMode bool, listenAddr
 		pingErr := client.Ping(attemptCtx)
 		cancelAttempt()
 		if pingErr == nil {
+			if quiet {
+				return nil
+			}
 			info, statusErr := client.Status(ctx)
 			if statusErr == nil {
 				if jsonMode {
@@ -582,33 +471,6 @@ func (a *App) printDaemonStatus(info daemon.StatusInfo) error {
 	return err
 }
 
-func (a *App) runMCP(ctx context.Context, gf globalFlags, role, actor string) error {
-	if a.useStandalone(gf) {
-		eng, reg, cleanup, err := a.ensureEngine(gf)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-
-		logWriter := a.ErrOut
-		debugPath := filepath.Join(eng.Git.GitCommonDir, "hgerrit", "debug.log")
-		if err := os.MkdirAll(filepath.Dir(debugPath), 0o755); err == nil {
-			if f, err := os.OpenFile(debugPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
-				defer f.Close()
-				logWriter = io.MultiWriter(a.ErrOut, f)
-			}
-		}
-		srv := mcp.NewServer(reg, role, actor, a.In, a.Out, logWriter)
-		return srv.Serve(ctx)
-	}
-
-	client := daemon.NewClient(a.resolveSocket(gf.socket))
-	if err := client.Ping(ctx); err != nil {
-		return wrapDaemonErr(err)
-	}
-	return mcp.NewDaemonProxy(client, currentWorkingDir(), gf.repo, role, actor, a.In, a.Out, a.ErrOut).Serve(ctx)
-}
-
 func (a *App) runLogs(ctx context.Context, gf globalFlags, args []string) error {
 	var ps int
 	var pos []string
@@ -643,38 +505,16 @@ func (a *App) runLogs(ctx context.Context, gf globalFlags, args []string) error 
 	}
 	changeID, logActor := pos[0], pos[1]
 
-	if a.useStandalone(gf) {
-		eng, _, cleanup, err := a.ensureEngine(gf)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-
-		if ps <= 0 {
-			ch, err := eng.Store.GetChange(ctx, changeID)
-			if err != nil {
-				return err
-			}
-			ps = ch.CurrentPS
-		}
-		if ps <= 0 {
-			return fmt.Errorf("change %s has no patchsets", changeID)
-		}
-		path := runner.LogPath(eng.Git.GitCommonDir, changeID, ps, logActor)
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("read log %s: %w", path, err)
-		}
-		_, err = a.Out.Write(data)
-		return err
-	}
-
 	dir := gf.repo
 	if dir == "" {
 		dir = currentWorkingDir()
 	}
-	client := daemon.NewClient(a.resolveSocket(gf.socket))
+	sockPath := a.resolveSocket(gf.socket)
+	client := daemon.NewClient(sockPath)
 	logText, err := client.GetLogs(ctx, dir, changeID, logActor, ps)
+	if a.autoStartDaemonIfNeeded(ctx, sockPath, err) {
+		logText, err = client.GetLogs(ctx, dir, changeID, logActor, ps)
+	}
 	if err != nil {
 		return wrapDaemonErr(err)
 	}
@@ -686,8 +526,6 @@ func (a *App) runUI(ctx context.Context, gf globalFlags, args []string) error {
 	fs := flag.NewFlagSet("ui", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	changeID := fs.String("change", "", "target change ID")
-	watch := fs.Bool("watch", false, "stay alive streaming live SSE events")
-	port := fs.Int("port", 0, "HTTP listen port (0 for ephemeral)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -695,31 +533,12 @@ func (a *App) runUI(ctx context.Context, gf globalFlags, args []string) error {
 		*changeID = fs.Arg(0)
 	}
 
-	if a.useStandalone(gf) {
-		eng, _, cleanup, err := a.ensureEngine(gf)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-
-		if *changeID == "" {
-			changes, err := eng.ListChanges(ctx)
-			if err != nil {
-				return err
-			}
-			if len(changes) == 0 {
-				return errors.New("no changes found; specify --change <id>")
-			}
-			*changeID = changes[len(changes)-1].ID
-		}
-		if a.UILauncher == nil {
-			return errors.New("web UI launcher is not configured")
-		}
-		return a.UILauncher(ctx, eng, *changeID, *watch, *port)
-	}
-
-	client := daemon.NewClient(a.resolveSocket(gf.socket))
+	sockPath := a.resolveSocket(gf.socket)
+	client := daemon.NewClient(sockPath)
 	status, err := client.Status(ctx)
+	if a.autoStartDaemonIfNeeded(ctx, sockPath, err) {
+		status, err = client.Status(ctx)
+	}
 	if err != nil {
 		return wrapDaemonErr(err)
 	}
@@ -792,17 +611,17 @@ func (a *App) printHelp() {
 	fmt.Fprintln(a.Out, "  --json           Emit compact JSON output")
 	fmt.Fprintln(a.Out, "  --role <role>    Caller role (orchestrator|executor|reviewer|human)")
 	fmt.Fprintln(a.Out, "  --actor <name>   Caller actor identity")
-	fmt.Fprintln(a.Out, "  --standalone     Run locally without connecting to hgerrit daemon")
 	fmt.Fprintln(a.Out, "  --repo <path>    Target repository path")
 	fmt.Fprintln(a.Out, "  --socket <path>  Override daemon UDS socket path")
 	fmt.Fprintln(a.Out, "\nBuilt-in commands:")
-	fmt.Fprintln(a.Out, "  daemon [--foreground]            Start or query the user-level hgerrit daemon")
+	fmt.Fprintln(a.Out, "  daemon [--foreground]            Start or query the user-level hgerrit daemon (auto-started by CLI)")
 	fmt.Fprintln(a.Out, "  daemon status                    Show running daemon status")
-	fmt.Fprintln(a.Out, "  mcp serve                        Start STDIO MCP JSON-RPC server")
 	fmt.Fprintln(a.Out, "  logs <change-id> <actor>         Print raw execution log")
 	fmt.Fprintln(a.Out, "  reviewer skip                    Alias for reviewer-skip")
 	fmt.Fprintln(a.Out, "  export --md --change-id <id>     Alias for export-md")
-	fmt.Fprintln(a.Out, "  ui [--change <id>] [--watch]     Open daemon Web UI or launch standalone UI")
+	fmt.Fprintln(a.Out, "  ui [--change <id>]               Open daemon multi-repo Web UI")
+	fmt.Fprintln(a.Out, "\nMCP endpoint (Streamable HTTP on daemon):")
+	fmt.Fprintln(a.Out, "  http://127.0.0.1:18080/mcp/{role}/{actor}")
 	fmt.Fprintln(a.Out, "\nAction commands:")
 	for _, def := range a.registry().List() {
 		tag := ""
@@ -820,9 +639,6 @@ func parseGlobalFlags(args []string) (rest []string, gf globalFlags, err error) 
 		switch {
 		case arg == "--json":
 			gf.jsonMode = true
-			i++
-		case arg == "--standalone":
-			gf.standalone = true
 			i++
 		case arg == "--role":
 			if i+1 >= len(args) {
@@ -868,28 +684,6 @@ func parseGlobalFlags(args []string) (rest []string, gf globalFlags, err error) 
 		}
 	}
 	return nil, gf, nil
-}
-
-func mergeGlobalFlags(dst *globalFlags, src globalFlags) {
-	if src.jsonMode {
-		dst.jsonMode = true
-	}
-	if src.standalone {
-		dst.standalone = true
-	}
-	if src.role != "" {
-		dst.role = src.role
-	}
-	if src.actor != "" {
-		dst.actor = src.actor
-	}
-	if src.repo != "" {
-		dst.repo = src.repo
-	}
-	if src.socketSet {
-		dst.socket = src.socket
-		dst.socketSet = true
-	}
 }
 
 // ParseIntDefault parses s or returns def.
