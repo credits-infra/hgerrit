@@ -308,17 +308,17 @@
 ### Task 5.5 (Wave 2 Parallel - Subagent C): Persistent Daemon HTTP/SSE server and multi-repo API (`internal/web`)
 **Description:** Add `NewDaemonServer`, `ui.token` (`0600`) generation, `?token=` -> `HttpOnly` Cookie exchange, `/api/changes`, global `/api/events`, and `/api/repos/{repo_id}/changes/...` handlers + tests + `docs/web-ui.md`.
 **Acceptance criteria:**
-- [ ] `ui.token` written with `0600` permissions; `?token=` sets `HttpOnly` Cookie and redirects cleanly
-- [ ] Write routes accept Cookie/Header/Query token and reject unauthenticated requests with `401`
-- [ ] `/api/changes` returns sorted multi-repo list; `/api/events` streams `GlobalEvent` SSE frames
+- [x] `ui.token` written with `0600` permissions; `?token=` sets `HttpOnly` Cookie and redirects cleanly
+- [x] Write routes accept Cookie/Header/Query token and reject unauthenticated requests with `401`
+- [x] `/api/changes` returns sorted multi-repo list; `/api/events` streams `GlobalEvent` SSE frames
 **Verification:**
-- [ ] `go test -race -v ./internal/web/...`
+- [x] `go test -race -v ./internal/web/...`
 **Dependencies:** Task 5.2
 **Files likely touched:** `internal/web/server.go`, `internal/web/handlers.go`, `internal/web/daemon_handlers.go`, `internal/web/server_test.go`, `docs/web-ui.md`
 **Estimated scope:** Medium (5 files)
 
 ### Checkpoint 5B: Wave 2 Integration
-- [ ] `go test -race ./... && go vet ./...` passes across all packages
+- [x] `go test -race ./... && go vet ./...` passes across all packages
 
 ### Task 5.6: Multi-repo Gerrit Web UI (`internal/web/assets/index.html`)
 **Description:** Upgrade single-file offline `index.html` with Gerrit Changes table, Search Filter (`status:`, `repo:`, `is:open`, `actor:`, fuzzy match) + quick chips, breadcrumb detail view, Cookie `fetch` credentials, and global SSE alert banner, syncing `docs/web-ui.md`.

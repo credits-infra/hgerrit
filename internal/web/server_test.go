@@ -16,6 +16,7 @@ import (
 
 	"github.com/endcredits/hgerrit/internal/config"
 	"github.com/endcredits/hgerrit/internal/core"
+	"github.com/endcredits/hgerrit/internal/daemon"
 	"github.com/endcredits/hgerrit/internal/gitx"
 	"github.com/endcredits/hgerrit/internal/runner"
 	"github.com/endcredits/hgerrit/internal/store"
@@ -260,5 +261,295 @@ func TestEmbeddedOfflineAssetsAndNoExternalCDN(t *testing.T) {
 		if aResp.StatusCode != http.StatusOK || len(body) == 0 {
 			t.Fatalf("expected non-empty 200 for %s, got status=%d len=%d", asset, aResp.StatusCode, len(body))
 		}
+	}
+}
+
+func initTestRepoDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Tester",
+			"GIT_AUTHOR_EMAIL=tester@example.com",
+			"GIT_COMMITTER_NAME=Tester",
+			"GIT_COMMITTER_EMAIL=tester@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init")
+	runGit("config", "user.name", "Tester")
+	runGit("config", "user.email", "tester@example.com")
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc main(){}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "main.go")
+	runGit("commit", "-m", "init")
+}
+
+func TestDaemonServerTokenFileCookieExchangeAndMultiRepoAPI(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	tmp := t.TempDir()
+	repoA := filepath.Join(tmp, "repo-alpha")
+	repoB := filepath.Join(tmp, "repo-beta")
+	initTestRepoDir(t, repoA)
+	initTestRepoDir(t, repoB)
+
+	pool := daemon.NewPool(filepath.Join(tmp, "cfg", "repos.json"), time.Minute)
+	defer func() { _ = pool.Close() }()
+
+	reA, err := pool.GetOrLoad(ctx, repoA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reB, err := pool.GetOrLoad(ctx, repoB)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	chA, err := reA.Engine.CreateChange(ctx, "orch", "Alpha needs human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(repoA, "main.go"), []byte("package main\nfunc main(){ println(\"alpha\") }\n"), 0o644)
+	if _, err := reA.Engine.UploadPatchset(ctx, "exec", chA.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := reA.Engine.Store.UpdateChangeState(ctx, chA.ID, core.StateNeedsHuman, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	chB, err := reB.Engine.CreateChange(ctx, "orch", "Beta active review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(repoB, "main.go"), []byte("package main\nfunc main(){ println(\"beta\") }\n"), 0o644)
+	if _, err := reB.Engine.UploadPatchset(ctx, "exec", chB.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	tokenPath := filepath.Join(tmp, "cfg", "ui.token")
+	srv, err := NewDaemonServer(pool, DaemonOptions{
+		ListenAddr: "127.0.0.1:0",
+		TokenPath:  tokenPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv.Addr() != "127.0.0.1:0" {
+		t.Fatalf("expected configured listenAddr before Start, got %q", srv.Addr())
+	}
+
+	// 1. Verify ui.token file exists with 0600 permissions and matches srv.Token().
+	info, err := os.Stat(tokenPath)
+	if err != nil {
+		t.Fatalf("stat ui.token: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected ui.token mode 0600, got %#o", info.Mode().Perm())
+	}
+	tokenBytes, err := os.ReadFile(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(tokenBytes) != srv.Token() || len(srv.Token()) != 64 {
+		t.Fatalf("token mismatch or unexpected length: file=%q srv=%q", string(tokenBytes), srv.Token())
+	}
+
+	baseURL, err := srv.Start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(baseURL, "http://127.0.0.1:") || strings.Contains(baseURL, "token=") {
+		t.Fatalf("expected clean http://127.0.0.1:<port> URL from daemon Start, got %q", baseURL)
+	}
+
+	// 2. GET /?token=<valid> sets HttpOnly hgerrit_session cookie and redirects 302 without token in Location.
+	noRedirectClient := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := noRedirectClient.Get(baseURL + "/?repo=" + reA.RepoID + "&token=" + srv.Token())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("expected 302 redirect on GET /?token=..., got %d", resp.StatusCode)
+	}
+	loc := resp.Header.Get("Location")
+	if strings.Contains(loc, "token=") || loc != "/?repo="+reA.RepoID {
+		t.Fatalf("expected Location without token query param, got %q", loc)
+	}
+	var sessionCookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == "hgerrit_session" {
+			sessionCookie = c
+			break
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatal("expected hgerrit_session cookie to be set")
+	}
+	if !sessionCookie.HttpOnly || sessionCookie.Value != srv.Token() || sessionCookie.Path != "/" || sessionCookie.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("unexpected hgerrit_session cookie attributes: %+v", sessionCookie)
+	}
+
+	// 3. GET /api/changes returns multi-repo AggregatedChange list with NEEDS_HUMAN pinned first.
+	resp, err = http.Get(baseURL + "/api/changes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listPayload struct {
+		Mode    string                    `json:"mode"`
+		Changes []daemon.AggregatedChange `json:"changes"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&listPayload); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || listPayload.Mode != "daemon" {
+		t.Fatalf("unexpected /api/changes response: status=%d mode=%q", resp.StatusCode, listPayload.Mode)
+	}
+	if len(listPayload.Changes) != 2 {
+		t.Fatalf("expected 2 aggregated changes, got %d", len(listPayload.Changes))
+	}
+	if listPayload.Changes[0].RepoID != reA.RepoID || listPayload.Changes[0].ChangeID != chA.ID || listPayload.Changes[0].State != core.StateNeedsHuman {
+		t.Fatalf("expected NEEDS_HUMAN change pinned first, got %+v", listPayload.Changes[0])
+	}
+
+	// 4. Repo-scoped read routes: detail, diff, log.
+	resp, err = http.Get(baseURL + "/api/repos/" + reA.RepoID + "/changes/" + chA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var detailPayload map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&detailPayload)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || detailPayload["repo_id"] != reA.RepoID || detailPayload["mode"] != "daemon" {
+		t.Fatalf("unexpected repo change detail: status=%d payload=%+v", resp.StatusCode, detailPayload)
+	}
+
+	resp, err = http.Get(baseURL + "/api/repos/" + reA.RepoID + "/changes/" + chA.ID + "/diff?from=0&to=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diffPayload map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&diffPayload)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(diffPayload["diff"].(string), "alpha") {
+		t.Fatalf("unexpected repo diff payload: status=%d payload=%+v", resp.StatusCode, diffPayload)
+	}
+
+	resp, err = http.Get(baseURL + "/api/repos/" + reA.RepoID + "/changes/" + chA.ID + "/logs/1/r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logPayload map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&logPayload)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || logPayload["exists"] != false {
+		t.Fatalf("unexpected repo log payload: status=%d payload=%+v", resp.StatusCode, logPayload)
+	}
+
+	// 5. POST override returns 401 without auth, 200 with ONLY hgerrit_session cookie, and daemon stays alive.
+	resp, err = http.Post(baseURL+"/api/repos/"+reA.RepoID+"/changes/"+chA.ID+"/override", "application/json", strings.NewReader(`{"score":1,"description":"missing auth"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without auth, got %d", resp.StatusCode)
+	}
+
+	req, _ := http.NewRequest(http.MethodPost, baseURL+"/api/repos/"+reA.RepoID+"/changes/"+chA.ID+"/override", bytes.NewBufferString(`{"score":1,"description":"cookie approved"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(sessionCookie)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var overridePayload map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&overridePayload)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || overridePayload["auto_close"] != false {
+		t.Fatalf("expected 200 with cookie and auto_close=false, got status=%d payload=%+v", resp.StatusCode, overridePayload)
+	}
+
+	select {
+	case <-srv.Done():
+		t.Fatal("daemon server must stay alive after override")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// 6. POST reviewer-skip also requires auth and accepts cookie.
+	resp, err = http.Post(baseURL+"/api/repos/"+reB.RepoID+"/changes/"+chB.ID+"/reviewer-skip", "application/json", strings.NewReader(`{"actor":"r1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on reviewer-skip without auth, got %d", resp.StatusCode)
+	}
+	req, _ = http.NewRequest(http.MethodPost, baseURL+"/api/repos/"+reB.RepoID+"/changes/"+chB.ID+"/reviewer-skip", bytes.NewBufferString(`{"actor":"r1"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(sessionCookie)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on reviewer-skip with cookie, got %d", resp.StatusCode)
+	}
+
+	// 7. GET /api/events streams GlobalEvent with repo_id and change_id.
+	sseResp, err := http.Get(baseURL + "/api/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		reB.Engine.Broker.Publish(runner.Event{
+			ChangeID: chB.ID,
+			Type:     runner.EventState,
+			Data:     map[string]string{"state": core.StateNeedsHuman},
+		})
+	}()
+
+	scanner := bufio.NewScanner(sseResp.Body)
+	var eventName, dataLine string
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "event: ") {
+			eventName = strings.TrimPrefix(line, "event: ")
+		}
+		if strings.HasPrefix(line, "data: ") {
+			dataLine = strings.TrimPrefix(line, "data: ")
+			if strings.Contains(dataLine, chB.ID) {
+				break
+			}
+		}
+	}
+	if eventName != runner.EventState || dataLine == "" {
+		t.Fatalf("expected GlobalEvent SSE frame for state event, got event=%q data=%q", eventName, dataLine)
+	}
+	var gotEvent daemon.GlobalEvent
+	if err := json.Unmarshal([]byte(dataLine), &gotEvent); err != nil {
+		t.Fatalf("unmarshal GlobalEvent SSE payload: %v", err)
+	}
+	if gotEvent.RepoID != reB.RepoID || gotEvent.Event.ChangeID != chB.ID {
+		t.Fatalf("unexpected GlobalEvent fields: %+v", gotEvent)
 	}
 }

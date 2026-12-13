@@ -1,0 +1,170 @@
+package web
+
+import (
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/endcredits/hgerrit/internal/daemon"
+)
+
+func (s *Server) mountDaemonRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/api/changes", s.handleDaemonChangesList)
+	mux.HandleFunc("/api/events", s.handleDaemonEvents)
+	mux.HandleFunc("/api/repos/", s.handleDaemonReposAPI)
+}
+
+func (s *Server) handleDaemonChangesList(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	rows, err := s.pool.AggregateChanges(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if rows == nil {
+		rows = []daemon.AggregatedChange{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mode":    "daemon",
+		"changes": rows,
+	})
+}
+
+func (s *Server) handleDaemonEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	streamSSE(w, r, s.pool.Hub().Subscribe, func(ev daemon.GlobalEvent) string {
+		return ev.Event.Type
+	})
+}
+
+func (s *Server) handleDaemonReposAPI(w http.ResponseWriter, r *http.Request) {
+	trimmed := strings.TrimPrefix(r.URL.Path, "/api/repos/")
+	parts := strings.Split(strings.Trim(trimmed, "/"), "/")
+	if len(parts) < 3 || parts[0] == "" || parts[1] != "changes" || parts[2] == "" {
+		writeJSONError(w, http.StatusNotFound, "unknown endpoint")
+		return
+	}
+	repoID := parts[0]
+	changeID := parts[2]
+
+	if len(parts) == 3 && r.Method == http.MethodGet {
+		s.handleDaemonGetChange(w, r, repoID, changeID)
+		return
+	}
+
+	if len(parts) == 4 {
+		switch {
+		case parts[3] == "diff" && r.Method == http.MethodGet:
+			re, err := s.pool.GetByID(r.Context(), repoID)
+			if err != nil {
+				writeJSONError(w, http.StatusNotFound, err.Error())
+				return
+			}
+			serveChangeDiff(w, r, re.Engine, changeID)
+			return
+		case parts[3] == "override" && r.Method == http.MethodPost:
+			s.handleDaemonOverride(w, r, repoID, changeID)
+			return
+		case parts[3] == "reviewer-skip" && r.Method == http.MethodPost:
+			s.handleDaemonReviewerSkip(w, r, repoID, changeID)
+			return
+		}
+	}
+
+	if len(parts) == 6 && parts[3] == "logs" && r.Method == http.MethodGet {
+		psNum, err := strconv.Atoi(parts[4])
+		if err != nil || psNum < 1 {
+			writeJSONError(w, http.StatusBadRequest, "invalid patchset number")
+			return
+		}
+		re, err := s.pool.GetByID(r.Context(), repoID)
+		if err != nil {
+			writeJSONError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		serveChangeLog(w, re.GitCommonDir, changeID, psNum, parts[5])
+		return
+	}
+
+	writeJSONError(w, http.StatusNotFound, "unknown endpoint")
+}
+
+func (s *Server) handleDaemonGetChange(w http.ResponseWriter, r *http.Request, repoID, changeID string) {
+	re, err := s.pool.GetByID(r.Context(), repoID)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	detail, err := re.Engine.GetChangeDetail(r.Context(), changeID)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"detail":    detail,
+		"repo_id":   re.RepoID,
+		"repo_name": re.RepoName,
+		"watch":     true,
+		"mode":      "daemon",
+	})
+}
+
+func (s *Server) handleDaemonOverride(w http.ResponseWriter, r *http.Request, repoID, changeID string) {
+	if !s.validateToken(r) {
+		writeJSONError(w, http.StatusUnauthorized, "invalid or missing web token")
+		return
+	}
+	score, desc, err := decodeOverrideRequest(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON: %v", err))
+		return
+	}
+	re, err := s.pool.GetByID(r.Context(), repoID)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	ch, err := re.HumanOverride(r.Context(), "human-web", changeID, score, desc)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"change":     ch,
+		"repo_id":    re.RepoID,
+		"auto_close": false,
+	})
+}
+
+func (s *Server) handleDaemonReviewerSkip(w http.ResponseWriter, r *http.Request, repoID, changeID string) {
+	if !s.validateToken(r) {
+		writeJSONError(w, http.StatusUnauthorized, "invalid or missing web token")
+		return
+	}
+	actor, err := decodeReviewerSkipRequest(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON: %v", err))
+		return
+	}
+	re, err := s.pool.GetByID(r.Context(), repoID)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	ch, err := re.SkipReviewer(r.Context(), "human-web", changeID, actor)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"change":  ch,
+		"repo_id": re.RepoID,
+	})
+}
