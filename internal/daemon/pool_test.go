@@ -225,3 +225,36 @@ func TestPoolIdleEvictionRespectsSubscribersAndRunningRuns(t *testing.T) {
 		t.Fatalf("expected repo2 evicted after unsub, got %v", evicted2)
 	}
 }
+
+func TestPoolConcurrentAggregateAndEvictIdle(t *testing.T) {
+	repo := initTestGitRepo(t, filepath.Join(t.TempDir(), "conc"))
+	pool := NewPool(filepath.Join(t.TempDir(), "repos.json"), 10*time.Millisecond)
+	defer pool.Close()
+	ctx := context.Background()
+
+	re, err := pool.GetOrLoad(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := re.Engine.CreateChange(ctx, "orch", "Concurrent change"); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			rows, err := pool.AggregateChanges(ctx)
+			if err != nil || len(rows) != 1 {
+				t.Errorf("AggregateChanges during eviction race failed: rows=%d err=%v", len(rows), err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			time.Sleep(12 * time.Millisecond)
+			pool.EvictIdle(ctx)
+		}()
+	}
+	wg.Wait()
+}

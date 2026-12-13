@@ -100,14 +100,22 @@ func (re *RepoEngine) touch() {
 	re.lastUsed.Store(time.Now().UnixNano())
 }
 
+// Acquire pins the RepoEngine against idle eviction and refreshes its idle timestamp.
+func (re *RepoEngine) Acquire() {
+	re.activeOps.Add(1)
+	re.touch()
+}
+
+// Release unpins the RepoEngine and refreshes its idle timestamp.
+func (re *RepoEngine) Release() {
+	re.touch()
+	re.activeOps.Add(-1)
+}
+
 // InvokeJSON executes an action against this repository, serializing mutating actions.
 func (re *RepoEngine) InvokeJSON(ctx context.Context, inv actions.Invocation, actionName string, raw json.RawMessage) (any, error) {
-	re.activeOps.Add(1)
-	defer func() {
-		re.touch()
-		re.activeOps.Add(-1)
-	}()
-	re.touch()
+	re.Acquire()
+	defer re.Release()
 
 	if isWriteAction(actionName) {
 		re.writeMu.Lock()
@@ -118,12 +126,8 @@ func (re *RepoEngine) InvokeJSON(ctx context.Context, inv actions.Invocation, ac
 
 // HumanOverride serializes a Web/CLI HumanOverride under the single-writer lock.
 func (re *RepoEngine) HumanOverride(ctx context.Context, actor, changeID string, score int, description string) (store.Change, error) {
-	re.activeOps.Add(1)
-	defer func() {
-		re.touch()
-		re.activeOps.Add(-1)
-	}()
-	re.touch()
+	re.Acquire()
+	defer re.Release()
 	re.writeMu.Lock()
 	defer re.writeMu.Unlock()
 	return re.Engine.HumanOverride(ctx, actor, changeID, score, description)
@@ -131,12 +135,8 @@ func (re *RepoEngine) HumanOverride(ctx context.Context, actor, changeID string,
 
 // SkipReviewer serializes SkipReviewer under the single-writer lock.
 func (re *RepoEngine) SkipReviewer(ctx context.Context, actor, changeID, targetActor string) (store.Change, error) {
-	re.activeOps.Add(1)
-	defer func() {
-		re.touch()
-		re.activeOps.Add(-1)
-	}()
-	re.touch()
+	re.Acquire()
+	defer re.Release()
 	re.writeMu.Lock()
 	defer re.writeMu.Unlock()
 	return re.Engine.SkipReviewer(ctx, actor, changeID, targetActor)
@@ -230,36 +230,48 @@ func (p *Pool) MountedRepoNames() []string {
 
 // GetOrLoad resolves dir to its canonical gitCommonDir and returns a mounted RepoEngine.
 func (p *Pool) GetOrLoad(ctx context.Context, dir string) (*RepoEngine, error) {
-	repoRoot, gitCommonDir, err := ResolveRepo(dir)
+	re, release, err := p.GetOrLoadAcquired(ctx, dir)
 	if err != nil {
 		return nil, err
+	}
+	release()
+	return re, nil
+}
+
+// GetOrLoadAcquired resolves dir, mounts if needed, and returns an active-pinned RepoEngine with release func.
+func (p *Pool) GetOrLoadAcquired(ctx context.Context, dir string) (*RepoEngine, func(), error) {
+	repoRoot, gitCommonDir, err := ResolveRepo(dir)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	p.mu.RLock()
 	if p.closed {
 		p.mu.RUnlock()
-		return nil, fmt.Errorf("daemon pool is closed")
+		return nil, nil, fmt.Errorf("daemon pool is closed")
 	}
 	if re, ok := p.engines[gitCommonDir]; ok {
-		re.touch()
+		re.Acquire()
 		p.mu.RUnlock()
-		return re, nil
+		return re, re.Release, nil
 	}
 	p.mu.RUnlock()
 
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
-		return nil, fmt.Errorf("daemon pool is closed")
+		p.mu.Unlock()
+		return nil, nil, fmt.Errorf("daemon pool is closed")
 	}
 	if re, ok := p.engines[gitCommonDir]; ok {
-		re.touch()
-		return re, nil
+		re.Acquire()
+		p.mu.Unlock()
+		return re, re.Release, nil
 	}
 
 	entry, err := p.repos.Touch(repoRoot, gitCommonDir)
 	if err != nil {
-		return nil, fmt.Errorf("record repo %s: %w", repoRoot, err)
+		p.mu.Unlock()
+		return nil, nil, fmt.Errorf("record repo %s: %w", repoRoot, err)
 	}
 	entries, err := p.repos.ListAndPrune()
 	displayName := ""
@@ -270,7 +282,8 @@ func (p *Pool) GetOrLoad(ctx context.Context, dir string) (*RepoEngine, error) {
 
 	eng, err := core.OpenEngine(repoRoot)
 	if err != nil {
-		return nil, err
+		p.mu.Unlock()
+		return nil, nil, err
 	}
 
 	re := &RepoEngine{
@@ -281,7 +294,7 @@ func (p *Pool) GetOrLoad(ctx context.Context, dir string) (*RepoEngine, error) {
 		Engine:       eng,
 		Registry:     actions.NewRegistry(eng),
 	}
-	re.touch()
+	re.Acquire()
 
 	eng.Broker.SetOnPublish(func(ev runner.Event) {
 		p.hub.Publish(GlobalEvent{
@@ -293,29 +306,40 @@ func (p *Pool) GetOrLoad(ctx context.Context, dir string) (*RepoEngine, error) {
 
 	p.engines[gitCommonDir] = re
 	p.byID[re.RepoID] = re
-	return re, nil
+	p.mu.Unlock()
+	return re, re.Release, nil
 }
 
 // GetByID resolves a mounted or persisted repository by RepoID.
 func (p *Pool) GetByID(ctx context.Context, repoID string) (*RepoEngine, error) {
+	re, release, err := p.GetByIDAcquired(ctx, repoID)
+	if err != nil {
+		return nil, err
+	}
+	release()
+	return re, nil
+}
+
+// GetByIDAcquired resolves repoID and returns an active-pinned RepoEngine with release func.
+func (p *Pool) GetByIDAcquired(ctx context.Context, repoID string) (*RepoEngine, func(), error) {
 	p.mu.RLock()
 	if re, ok := p.byID[repoID]; ok {
-		re.touch()
+		re.Acquire()
 		p.mu.RUnlock()
-		return re, nil
+		return re, re.Release, nil
 	}
 	p.mu.RUnlock()
 
 	entries, err := p.repos.ListAndPrune()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, e := range entries {
 		if e.RepoID == repoID {
-			return p.GetOrLoad(ctx, e.RepoRoot)
+			return p.GetOrLoadAcquired(ctx, e.RepoRoot)
 		}
 	}
-	return nil, fmt.Errorf("repository %q not found", repoID)
+	return nil, nil, fmt.Errorf("repository %q not found", repoID)
 }
 
 // AggregateChanges gathers changes across all known repositories, pinning NEEDS_HUMAN first
@@ -354,10 +378,13 @@ func (p *Pool) AggregateChanges(ctx context.Context) ([]AggregatedChange, error)
 func (p *Pool) readRepoChanges(ctx context.Context, entry RepoEntry, repoName string) ([]AggregatedChange, error) {
 	p.mu.RLock()
 	mounted := p.engines[entry.GitCommonDir]
+	if mounted != nil {
+		// Pin activeOps while holding p.mu.RLock (without bumping lastUsed) to prevent EvictIdle TOCTOU.
+		mounted.activeOps.Add(1)
+	}
 	p.mu.RUnlock()
 
 	if mounted != nil {
-		mounted.activeOps.Add(1)
 		defer mounted.activeOps.Add(-1)
 		return summarizeRepoChanges(ctx, mounted.Engine.Store, mounted.Engine.Config, entry.RepoID, repoName)
 	}
@@ -465,26 +492,51 @@ func summarizeRepoChanges(ctx context.Context, st *store.Store, cfg *config.Conf
 func (p *Pool) EvictIdle(ctx context.Context) []string {
 	cutoff := time.Now().Add(-p.idleTimeout).UnixNano()
 
+	type candidate struct {
+		key string
+		re  *RepoEngine
+	}
+
+	p.mu.RLock()
+	var candidates []candidate
+	for key, re := range p.engines {
+		if re.activeOps.Load() > 0 || re.lastUsed.Load() > cutoff || re.Engine.Broker.SubscriberCount() > 0 {
+			continue
+		}
+		candidates = append(candidates, candidate{key: key, re: re})
+	}
+	p.mu.RUnlock()
+
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	var idleCandidates []candidate
+	for _, c := range candidates {
+		if hasRunningRuns(ctx, c.re.Engine.Store) {
+			continue
+		}
+		idleCandidates = append(idleCandidates, c)
+	}
+	if len(idleCandidates) == 0 {
+		return nil
+	}
+
 	p.mu.Lock()
 	var victims []*RepoEngine
 	var evictedIDs []string
-	for key, re := range p.engines {
-		if re.activeOps.Load() > 0 {
+	for _, c := range idleCandidates {
+		cur, ok := p.engines[c.key]
+		if !ok || cur != c.re {
 			continue
 		}
-		if re.lastUsed.Load() > cutoff {
+		if cur.activeOps.Load() > 0 || cur.lastUsed.Load() > cutoff || cur.Engine.Broker.SubscriberCount() > 0 {
 			continue
 		}
-		if re.Engine.Broker.SubscriberCount() > 0 {
-			continue
-		}
-		if hasRunningRuns(ctx, re.Engine.Store) {
-			continue
-		}
-		delete(p.engines, key)
-		delete(p.byID, re.RepoID)
-		victims = append(victims, re)
-		evictedIDs = append(evictedIDs, re.RepoID)
+		delete(p.engines, c.key)
+		delete(p.byID, cur.RepoID)
+		victims = append(victims, cur)
+		evictedIDs = append(evictedIDs, cur.RepoID)
 	}
 	p.mu.Unlock()
 

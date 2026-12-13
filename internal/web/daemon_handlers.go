@@ -62,11 +62,12 @@ func (s *Server) handleDaemonReposAPI(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 4 {
 		switch {
 		case parts[3] == "diff" && r.Method == http.MethodGet:
-			re, err := s.pool.GetByID(r.Context(), repoID)
+			re, release, err := s.pool.GetByIDAcquired(r.Context(), repoID)
 			if err != nil {
 				writeJSONError(w, http.StatusNotFound, err.Error())
 				return
 			}
+			defer release()
 			serveChangeDiff(w, r, re.Engine, changeID)
 			return
 		case parts[3] == "override" && r.Method == http.MethodPost:
@@ -84,11 +85,12 @@ func (s *Server) handleDaemonReposAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "invalid patchset number")
 			return
 		}
-		re, err := s.pool.GetByID(r.Context(), repoID)
+		re, release, err := s.pool.GetByIDAcquired(r.Context(), repoID)
 		if err != nil {
 			writeJSONError(w, http.StatusNotFound, err.Error())
 			return
 		}
+		defer release()
 		serveChangeLog(w, re.GitCommonDir, changeID, psNum, parts[5])
 		return
 	}
@@ -97,11 +99,12 @@ func (s *Server) handleDaemonReposAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDaemonGetChange(w http.ResponseWriter, r *http.Request, repoID, changeID string) {
-	re, err := s.pool.GetByID(r.Context(), repoID)
+	re, release, err := s.pool.GetByIDAcquired(r.Context(), repoID)
 	if err != nil {
 		writeJSONError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	defer release()
 	detail, err := re.Engine.GetChangeDetail(r.Context(), changeID)
 	if err != nil {
 		writeJSONError(w, http.StatusNotFound, err.Error())
@@ -126,11 +129,12 @@ func (s *Server) handleDaemonOverride(w http.ResponseWriter, r *http.Request, re
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON: %v", err))
 		return
 	}
-	re, err := s.pool.GetByID(r.Context(), repoID)
+	re, release, err := s.pool.GetByIDAcquired(r.Context(), repoID)
 	if err != nil {
 		writeJSONError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	defer release()
 	ch, err := re.HumanOverride(r.Context(), "human-web", changeID, score, desc)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -153,11 +157,12 @@ func (s *Server) handleDaemonReviewerSkip(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON: %v", err))
 		return
 	}
-	re, err := s.pool.GetByID(r.Context(), repoID)
+	re, release, err := s.pool.GetByIDAcquired(r.Context(), repoID)
 	if err != nil {
 		writeJSONError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	defer release()
 	ch, err := re.SkipReviewer(r.Context(), "human-web", changeID, actor)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())

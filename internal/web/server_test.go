@@ -352,7 +352,15 @@ func TestDaemonServerTokenFileCookieExchangeAndMultiRepoAPI(t *testing.T) {
 		t.Fatalf("expected configured listenAddr before Start, got %q", srv.Addr())
 	}
 
-	// 1. Verify ui.token file exists with 0600 permissions and matches srv.Token().
+	baseURL, err := srv.Start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(baseURL, "http://127.0.0.1:") || strings.Contains(baseURL, "token=") {
+		t.Fatalf("expected clean http://127.0.0.1:<port> URL from daemon Start, got %q", baseURL)
+	}
+
+	// 1. Verify ui.token file exists after Start binds with 0600 permissions and matches srv.Token().
 	info, err := os.Stat(tokenPath)
 	if err != nil {
 		t.Fatalf("stat ui.token: %v", err)
@@ -366,14 +374,6 @@ func TestDaemonServerTokenFileCookieExchangeAndMultiRepoAPI(t *testing.T) {
 	}
 	if string(tokenBytes) != srv.Token() || len(srv.Token()) != 64 {
 		t.Fatalf("token mismatch or unexpected length: file=%q srv=%q", string(tokenBytes), srv.Token())
-	}
-
-	baseURL, err := srv.Start(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(baseURL, "http://127.0.0.1:") || strings.Contains(baseURL, "token=") {
-		t.Fatalf("expected clean http://127.0.0.1:<port> URL from daemon Start, got %q", baseURL)
 	}
 
 	// 2. GET /?token=<valid> sets HttpOnly hgerrit_session cookie and redirects 302 without token in Location.
@@ -556,5 +556,47 @@ func TestDaemonServerTokenFileCookieExchangeAndMultiRepoAPI(t *testing.T) {
 	}
 	if gotEvent.RepoID != reB.RepoID || gotEvent.Event.ChangeID != chB.ID {
 		t.Fatalf("unexpected GlobalEvent fields: %+v", gotEvent)
+	}
+}
+
+func TestDaemonServerFailedBindPreservesExistingToken(t *testing.T) {
+	pool := daemon.NewPool(filepath.Join(t.TempDir(), "repos.json"), time.Minute)
+	defer pool.Close()
+
+	tokenPath := filepath.Join(t.TempDir(), "ui.token")
+	srv1, err := NewDaemonServer(pool, DaemonOptions{
+		ListenAddr: "127.0.0.1:0",
+		TokenPath:  tokenPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := srv1.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	origToken, err := os.ReadFile(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Second daemon trying to bind the already-bound address must fail WITHOUT overwriting ui.token.
+	srv2, err := NewDaemonServer(pool, DaemonOptions{
+		ListenAddr: srv1.Addr(),
+		TokenPath:  tokenPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv2.Start(ctx); err == nil {
+		t.Fatal("expected duplicate listen on bound port to fail")
+	}
+	afterToken, err := os.ReadFile(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterToken) != string(origToken) {
+		t.Fatalf("failed bind overwrote existing ui.token: before=%q after=%q", origToken, afterToken)
 	}
 }

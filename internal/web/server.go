@@ -41,6 +41,7 @@ type Server struct {
 	actualAddr string
 	addrMu     sync.RWMutex
 	token      string
+	tokenPath  string
 	httpSrv    *http.Server
 	listener   net.Listener
 	doneCh     chan struct{}
@@ -87,9 +88,6 @@ func NewDaemonServer(pool *daemon.Pool, opts DaemonOptions) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := writeTokenFile(opts.TokenPath, token); err != nil {
-		return nil, err
-	}
 
 	indexHTML, assetHandler := newAssetsHandler()
 	s := &Server{
@@ -97,6 +95,7 @@ func NewDaemonServer(pool *daemon.Pool, opts DaemonOptions) (*Server, error) {
 		daemonMode: true,
 		listenAddr: opts.ListenAddr,
 		token:      token,
+		tokenPath:  opts.TokenPath,
 		doneCh:     make(chan struct{}),
 		indexHTML:  indexHTML,
 		uiFS:       assetHandler,
@@ -178,6 +177,12 @@ func (s *Server) Start(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("listen %s: %w", addr, err)
 	}
+	if s.daemonMode && s.tokenPath != "" {
+		if err := writeTokenFile(s.tokenPath, s.token); err != nil {
+			_ = ln.Close()
+			return "", err
+		}
+	}
 	s.addrMu.Lock()
 	s.listener = ln
 	s.actualAddr = ln.Addr().String()
@@ -185,7 +190,9 @@ func (s *Server) Start(ctx context.Context) (string, error) {
 
 	go func() {
 		<-ctx.Done()
-		_ = s.Shutdown(context.Background())
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.Shutdown(shutdownCtx)
 	}()
 
 	go func() {
@@ -207,11 +214,14 @@ func (s *Server) Done() <-chan struct{} {
 	return s.doneCh
 }
 
-// Shutdown gracefully closes the HTTP server.
+// Shutdown gracefully closes the HTTP server, force-closing lingering SSE connections on timeout.
 func (s *Server) Shutdown(ctx context.Context) error {
 	var err error
 	s.stopOnce.Do(func() {
 		err = s.httpSrv.Shutdown(ctx)
+		if err != nil {
+			_ = s.httpSrv.Close()
+		}
 	})
 	return err
 }

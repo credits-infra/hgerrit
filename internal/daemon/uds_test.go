@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -196,5 +198,95 @@ reviewers:
 	bad := NewClient(filepath.Join("/tmp", fmt.Sprintf("hg-missing-%d.sock", time.Now().UnixNano())))
 	if err := bad.Ping(ctx); !errors.Is(err, ErrDaemonUnavailable) {
 		t.Fatalf("expected ErrDaemonUnavailable, got %v", err)
+	}
+}
+
+func TestUDSRelativeRepoTrailingBytesAndShutdownCancel(t *testing.T) {
+	parentDir := t.TempDir()
+	repo := initTestGitRepo(t, filepath.Join(parentDir, "relrepo"))
+	_ = os.WriteFile(filepath.Join(repo, ".hgerrit.yaml"), []byte("quorum: 2\nmax_rounds: 3\n"), 0o644)
+
+	sock := tempSockPath(t, "uds-rel")
+	pool := NewPool(filepath.Join(t.TempDir(), "repos.json"), time.Minute)
+	defer pool.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srv := NewUDSServer(pool, sock, nil)
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Relative --repo resolves against req.Cwd rather than daemon process cwd.
+	client := NewClient(sock)
+	rawCh, err := client.CallAction(ctx, RPCRequest{
+		Cwd:       parentDir,
+		Repo:      "./relrepo",
+		Channel:   actions.ChannelCLI,
+		Role:      core.RoleOrchestrator,
+		Actor:     "orch",
+		Action:    "create_change",
+		Arguments: json.RawMessage(`{"title":"Relative Repo"}`),
+	}, nil)
+	if err != nil {
+		t.Fatalf("relative repo create_change failed: %v", err)
+	}
+	var ch store.Change
+	_ = json.Unmarshal(rawCh, &ch)
+
+	_, err = client.CallAction(ctx, RPCRequest{
+		Cwd:       parentDir,
+		Repo:      "./relrepo",
+		Channel:   actions.ChannelCLI,
+		Role:      core.RoleExecutor,
+		Actor:     "exec",
+		Action:    "upload_patchset",
+		Arguments: json.RawMessage(`{"change_id":"` + ch.ID + `"}`),
+	}, nil)
+	if err != nil {
+		t.Fatalf("relative repo upload_patchset failed: %v", err)
+	}
+
+	// 2. Trailing bytes (\r\n or extra newline) after request must not falsely trigger disconnect cancel;
+	// and srv.Shutdown() must cancel in-flight wait_for_triage promptly.
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	reqJSON, _ := json.Marshal(RPCRequest{
+		Op:           "action",
+		Cwd:          repo,
+		Channel:      actions.ChannelMCP,
+		Role:         core.RoleOrchestrator,
+		Actor:        "orch",
+		Action:       "wait_for_triage",
+		Arguments:    json.RawMessage(`{"change_id":"` + ch.ID + `","timeout_sec":30}`),
+		WantProgress: true,
+	})
+	_, _ = conn.Write(append(reqJSON, '\n', '\r', '\n'))
+
+	// Read initial progress frame (confirming wait_for_triage stayed alive past trailing \r\n).
+	scanner := bufio.NewScanner(conn)
+	if !scanner.Scan() {
+		t.Fatalf("expected initial progress frame despite trailing bytes, err=%v", scanner.Err())
+	}
+	if !strings.Contains(scanner.Text(), `"progress"`) {
+		t.Fatalf("expected progress frame, got %q", scanner.Text())
+	}
+
+	shutDone := make(chan error, 1)
+	go func() {
+		shutDone <- srv.Shutdown()
+	}()
+	select {
+	case err := <-shutDone:
+		if err != nil {
+			t.Fatalf("Shutdown failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown blocked waiting for in-flight wait_for_triage")
 	}
 }

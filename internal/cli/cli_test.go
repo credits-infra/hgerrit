@@ -354,3 +354,56 @@ func TestCLIDaemonStatusAgainstUDSServer(t *testing.T) {
 		t.Fatalf("unexpected daemon StatusInfo: %+v", info)
 	}
 }
+
+func TestCLIMCPServeTrailingFlagsAndStandaloneRepo(t *testing.T) {
+	tokenPath := filepath.Join(t.TempDir(), "ui.token")
+	_, sockPath := startTestUDSServer(t, tokenPath, "127.0.0.1:18080")
+
+	// Prepare another repo in a separate temp dir.
+	otherRepo := t.TempDir()
+	runGit := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = otherRepo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Tester",
+			"GIT_AUTHOR_EMAIL=tester@example.com",
+			"GIT_COMMITTER_NAME=Tester",
+			"GIT_COMMITTER_EMAIL=tester@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init")
+	runGit("config", "user.name", "Tester")
+	runGit("config", "user.email", "tester@example.com")
+	_ = os.WriteFile(filepath.Join(otherRepo, "a.txt"), []byte("a\n"), 0o644)
+	runGit("add", "a.txt")
+	runGit("commit", "-m", "init")
+
+	// 1. Trailing flags after `mcp serve` must configure role=reviewer (allowing vote, hiding create_change).
+	var outBuf, errBuf bytes.Buffer
+	mcpIn := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n")
+	app := NewClientApp("", mcpIn, &outBuf, &errBuf)
+	if err := app.Run(context.Background(), []string{"mcp", "serve", "--socket", sockPath, "--repo", otherRepo, "--role", "reviewer", "--actor", "neon"}); err != nil {
+		t.Fatalf("mcp serve with trailing flags failed: %v", err)
+	}
+	out := outBuf.String()
+	if !strings.Contains(out, `"vote"`) || strings.Contains(out, `"create_change"`) {
+		t.Fatalf("expected reviewer-scoped tools/list (has vote, no create_change), got: %s", out)
+	}
+
+	// 2. --standalone --repo <otherRepo> operates on otherRepo lazily even when process cwd is non-git.
+	outBuf.Reset()
+	appStandalone := NewClientApp("", strings.NewReader(""), &outBuf, &errBuf)
+	if err := appStandalone.Run(context.Background(), []string{"--standalone", "--repo", otherRepo, "--role", "orchestrator", "create-change", "--title", "Standalone Repo Flag", "--json"}); err != nil {
+		t.Fatalf("standalone --repo create-change failed: %v", err)
+	}
+	var ch store.Change
+	if err := json.Unmarshal(outBuf.Bytes(), &ch); err != nil {
+		t.Fatalf("expected JSON change, got %q: %v", outBuf.String(), err)
+	}
+	if ch.Title != "Standalone Repo Flag" {
+		t.Fatalf("unexpected change title: %+v", ch)
+	}
+}

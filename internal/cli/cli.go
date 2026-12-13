@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -221,6 +222,24 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		if len(subArgs) > 0 && subArgs[0] == "serve" {
 			subArgs = subArgs[1:]
 		}
+		if len(subArgs) > 0 {
+			mcpRest, mcpGF, err := parseGlobalFlags(subArgs)
+			if err != nil {
+				return err
+			}
+			if len(mcpRest) > 0 {
+				return fmt.Errorf("unexpected mcp arguments: %v", mcpRest)
+			}
+			mergeGlobalFlags(&gf, mcpGF)
+			if gf.role != "" {
+				role = gf.role
+			}
+			if gf.actor != "" {
+				actor = gf.actor
+			} else if mcpGF.role != "" && gf.actor == "" {
+				actor = mcpGF.role
+			}
+		}
 		return a.runMCP(ctx, gf, role, actor)
 	case "logs":
 		return a.runLogs(ctx, gf, subArgs)
@@ -372,45 +391,57 @@ func (a *App) runDaemon(ctx context.Context, gf globalFlags, args []string) erro
 }
 
 func (a *App) runDaemonForeground(ctx context.Context, jsonMode bool, listenAddr, socketPath string, idleTimeout time.Duration) error {
+	daemonCtx, cancelDaemon := context.WithCancel(ctx)
+	defer cancelDaemon()
+
 	pool := daemon.NewPool("", idleTimeout)
-	reaperCtx, cancelReaper := context.WithCancel(ctx)
-	defer cancelReaper()
-	pool.StartReaper(reaperCtx, 1*time.Minute)
+	pool.StartReaper(daemonCtx, 1*time.Minute)
 
 	tokenPath := daemon.DefaultTokenPath()
-	webSrv, err := web.NewDaemonServer(pool, web.DaemonOptions{
-		ListenAddr: listenAddr,
-		TokenPath:  tokenPath,
-	})
-	if err != nil {
-		_ = pool.Close()
-		return err
-	}
-
-	webURL, err := webSrv.Start(ctx)
-	if err != nil {
-		_ = pool.Close()
-		return err
-	}
-
+	var webMu sync.RWMutex
+	var webSrv *web.Server
 	statusFn := func() daemon.StatusInfo {
+		webMu.RLock()
+		ws := webSrv
+		webMu.RUnlock()
+		addr := listenAddr
+		if ws != nil {
+			addr = ws.Addr()
+		}
 		return daemon.StatusInfo{
 			PID:          os.Getpid(),
 			SocketPath:   socketPath,
-			HTTPAddr:     webSrv.Addr(),
+			HTTPAddr:     addr,
 			TokenPath:    tokenPath,
 			MountedRepos: pool.MountedRepoNames(),
 		}
 	}
 
+	// Bind UDS before creating/starting Web server so duplicate daemons never overwrite ui.token.
 	udsSrv := daemon.NewUDSServer(pool, socketPath, statusFn)
-	if err := udsSrv.Start(ctx); err != nil {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = webSrv.Shutdown(shutdownCtx)
-		cancel()
+	if err := udsSrv.Start(daemonCtx); err != nil {
 		_ = pool.Close()
 		return err
 	}
+
+	ws, err := web.NewDaemonServer(pool, web.DaemonOptions{
+		ListenAddr: listenAddr,
+		TokenPath:  tokenPath,
+	})
+	if err != nil {
+		_ = udsSrv.Shutdown()
+		_ = pool.Close()
+		return err
+	}
+	webURL, err := ws.Start(daemonCtx)
+	if err != nil {
+		_ = udsSrv.Shutdown()
+		_ = pool.Close()
+		return err
+	}
+	webMu.Lock()
+	webSrv = ws
+	webMu.Unlock()
 
 	if jsonMode {
 		_ = a.printOutput(statusFn(), true)
@@ -420,16 +451,16 @@ func (a *App) runDaemonForeground(ctx context.Context, jsonMode bool, listenAddr
 	}
 
 	select {
-	case <-ctx.Done():
-	case <-webSrv.Done():
+	case <-daemonCtx.Done():
+	case <-ws.Done():
 	case <-udsSrv.Done():
 	}
 
-	cancelReaper()
+	cancelDaemon()
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelShutdown()
 	_ = udsSrv.Shutdown()
-	_ = webSrv.Shutdown(shutdownCtx)
+	_ = ws.Shutdown(shutdownCtx)
 	_ = pool.Close()
 	return nil
 }
@@ -827,6 +858,28 @@ func parseGlobalFlags(args []string) (rest []string, gf globalFlags, err error) 
 		}
 	}
 	return nil, gf, nil
+}
+
+func mergeGlobalFlags(dst *globalFlags, src globalFlags) {
+	if src.jsonMode {
+		dst.jsonMode = true
+	}
+	if src.standalone {
+		dst.standalone = true
+	}
+	if src.role != "" {
+		dst.role = src.role
+	}
+	if src.actor != "" {
+		dst.actor = src.actor
+	}
+	if src.repo != "" {
+		dst.repo = src.repo
+	}
+	if src.socketSet {
+		dst.socket = src.socket
+		dst.socketSet = true
+	}
 }
 
 // ParseIntDefault parses s or returns def.

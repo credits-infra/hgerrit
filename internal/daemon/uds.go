@@ -53,15 +53,19 @@ type RPCFrame struct {
 	Error    string          `json:"error,omitempty"`
 }
 
+const maxUDSRequestBytes = 16 << 20
+
 // UDSServer accepts thin-client requests over a user-level Unix Domain Socket.
 type UDSServer struct {
-	pool       *Pool
-	socketPath string
-	statusFn   func() StatusInfo
-	listener   net.Listener
-	doneCh     chan struct{}
-	stopOnce   sync.Once
-	wg         sync.WaitGroup
+	pool         *Pool
+	socketPath   string
+	statusFn     func() StatusInfo
+	listener     net.Listener
+	serverCtx    context.Context
+	serverCancel context.CancelFunc
+	doneCh       chan struct{}
+	stopOnce     sync.Once
+	wg           sync.WaitGroup
 }
 
 // NewUDSServer constructs a UDS RPC server backed by pool.
@@ -109,9 +113,10 @@ func (s *UDSServer) Start(ctx context.Context) error {
 		return fmt.Errorf("chmod socket %s: %w", s.socketPath, err)
 	}
 	s.listener = ln
+	s.serverCtx, s.serverCancel = context.WithCancel(ctx)
 
 	go func() {
-		<-ctx.Done()
+		<-s.serverCtx.Done()
 		_ = s.Shutdown()
 	}()
 
@@ -125,7 +130,7 @@ func (s *UDSServer) Start(ctx context.Context) error {
 			s.wg.Add(1)
 			go func(c net.Conn) {
 				defer s.wg.Done()
-				s.serveConn(ctx, c)
+				s.serveConn(s.serverCtx, c)
 			}(conn)
 		}
 	}()
@@ -138,10 +143,13 @@ func (s *UDSServer) Done() <-chan struct{} {
 	return s.doneCh
 }
 
-// Shutdown closes the UDS listener, waits for active requests, and deletes the socket file.
+// Shutdown closes the UDS listener, cancels active RPCs, waits for handlers, and deletes the socket file.
 func (s *UDSServer) Shutdown() error {
 	var err error
 	s.stopOnce.Do(func() {
+		if s.serverCancel != nil {
+			s.serverCancel()
+		}
 		if s.listener != nil {
 			err = s.listener.Close()
 		}
@@ -154,8 +162,13 @@ func (s *UDSServer) Shutdown() error {
 func (s *UDSServer) serveConn(parentCtx context.Context, conn net.Conn) {
 	defer conn.Close()
 
-	reader := bufio.NewReaderSize(conn, 64*1024)
+	lr := &io.LimitedReader{R: conn, N: maxUDSRequestBytes}
+	reader := bufio.NewReaderSize(lr, 64*1024)
 	line, err := reader.ReadBytes('\n')
+	if lr.N <= 0 && (len(line) == 0 || line[len(line)-1] != '\n') {
+		_ = writeFrame(conn, &sync.Mutex{}, RPCFrame{Type: "error", Error: "request exceeds 16MB limit"})
+		return
+	}
 	if err != nil && !errors.Is(err, io.EOF) {
 		return
 	}
@@ -172,18 +185,32 @@ func (s *UDSServer) serveConn(parentCtx context.Context, conn net.Conn) {
 	connCtx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	// Cancel connCtx if the thin client closes the connection mid-stream.
+	// Cancel connCtx only when the client closes/breaks the connection.
 	go func() {
-		buf := make([]byte, 1)
-		_, _ = reader.Read(buf)
-		cancel()
+		buf := make([]byte, 64)
+		for {
+			if _, rErr := conn.Read(buf); rErr != nil {
+				cancel()
+				return
+			}
+		}
 	}()
 
 	var writeMu sync.Mutex
-	s.dispatch(connCtx, conn, &writeMu, req)
+	s.dispatch(parentCtx, connCtx, conn, &writeMu, req)
 }
 
-func (s *UDSServer) dispatch(ctx context.Context, conn net.Conn, writeMu *sync.Mutex, req RPCRequest) {
+func resolveRequestDir(req RPCRequest) string {
+	if req.Repo == "" {
+		return req.Cwd
+	}
+	if !filepath.IsAbs(req.Repo) && req.Cwd != "" {
+		return filepath.Join(req.Cwd, req.Repo)
+	}
+	return req.Repo
+}
+
+func (s *UDSServer) dispatch(daemonCtx, connCtx context.Context, conn net.Conn, writeMu *sync.Mutex, req RPCRequest) {
 	sendResult := func(v any) {
 		raw, err := json.Marshal(v)
 		if err != nil {
@@ -234,11 +261,8 @@ func (s *UDSServer) dispatch(ctx context.Context, conn net.Conn, writeMu *sync.M
 		sendResult(map[string]any{"tools": tools})
 
 	case "resolve_repo":
-		dir := req.Repo
-		if dir == "" {
-			dir = req.Cwd
-		}
-		re, err := s.pool.GetOrLoad(ctx, dir)
+		dir := resolveRequestDir(req)
+		re, err := s.pool.GetOrLoad(daemonCtx, dir)
 		if err != nil {
 			sendErr(err)
 			return
@@ -251,15 +275,13 @@ func (s *UDSServer) dispatch(ctx context.Context, conn net.Conn, writeMu *sync.M
 		})
 
 	case "action":
-		dir := req.Repo
-		if dir == "" {
-			dir = req.Cwd
-		}
-		re, err := s.pool.GetOrLoad(ctx, dir)
+		dir := resolveRequestDir(req)
+		re, release, err := s.pool.GetOrLoadAcquired(daemonCtx, dir)
 		if err != nil {
 			sendErr(err)
 			return
 		}
+		defer release()
 
 		ch := req.Channel
 		if ch == "" {
@@ -281,7 +303,12 @@ func (s *UDSServer) dispatch(ctx context.Context, conn net.Conn, writeMu *sync.M
 			}
 		}
 
-		res, err := re.InvokeJSON(ctx, inv, req.Action, req.Arguments)
+		// Use connCtx only for wait_for_triage so client disconnect aborts polling without killing verified/hooks.
+		actionCtx := daemonCtx
+		if req.Action == "wait_for_triage" {
+			actionCtx = connCtx
+		}
+		res, err := re.InvokeJSON(actionCtx, inv, req.Action, req.Arguments)
 		if err != nil {
 			sendErr(err)
 			return
@@ -289,18 +316,16 @@ func (s *UDSServer) dispatch(ctx context.Context, conn net.Conn, writeMu *sync.M
 		sendResult(res)
 
 	case "logs":
-		dir := req.Repo
-		if dir == "" {
-			dir = req.Cwd
-		}
-		re, err := s.pool.GetOrLoad(ctx, dir)
+		dir := resolveRequestDir(req)
+		re, release, err := s.pool.GetOrLoadAcquired(daemonCtx, dir)
 		if err != nil {
 			sendErr(err)
 			return
 		}
+		defer release()
 		ps := req.Patchset
 		if ps <= 0 {
-			ch, err := re.Engine.Store.GetChange(ctx, req.ChangeID)
+			ch, err := re.Engine.Store.GetChange(daemonCtx, req.ChangeID)
 			if err != nil {
 				sendErr(err)
 				return

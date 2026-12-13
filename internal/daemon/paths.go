@@ -25,7 +25,7 @@ func DefaultSocketPath() string {
 	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
 		return filepath.Join(xdg, "hgerrit.sock")
 	}
-	return filepath.Join(os.TempDir(), fmt.Sprintf("hgerrit-%d.sock", os.Getuid()))
+	return filepath.Join(os.TempDir(), fmt.Sprintf("hgerrit-%d", os.Getuid()), "daemon.sock")
 }
 
 // DefaultConfigDir returns the user-level configuration directory (~/.config/hgerrit).
