@@ -117,3 +117,4 @@ CLI / MCP Thin Client ──(UDS: $XDG_RUNTIME_DIR/hgerrit.sock)──► hgerri
 - **仓库路由归一化**：客户端每次请求携带 `cwd`（或 `--repo`），Daemon 通过 `git rev-parse --git-common-dir` 结合 `EvalSymlinks` 规范化定位主仓库公共目录，生成短哈希 `repo_id`，确保主仓库、子目录与只读 Worktree 命中同一份 `RepoEngine`。
 - **`RepoEngine` 懒加载池与单写者**：首次访问仓库时挂载配置与 SQLite 连接；变更类 Action 通过仓库级互斥锁 `writeMu` 串行落盘，只读查询与 `wait_for_triage` 并发执行；当仓库无 `RUNNING` 子进程且无活跃订阅超过 10 分钟，自动关闭数据库连接并回收句柄。
 - **近期仓库清单与重名消歧**：已访问仓库路径记录在 `~/.config/hgerrit/repos.json`（权限 `0600`），Daemon 启动或聚合查询时自动剔除磁盘上已删除的仓库路径；若多个仓库目录末段重名，自动补齐一级父目录区分展示。
+- **UDS 流式协议**：客户端与 Daemon 通过换行分隔 JSON 帧通信（`progress`、`result`、`error`），Socket 权限收紧为 `0600`；`wait_for_triage` 挂起期间直接监听 `RepoEngine` 内存事件并流式推送进度帧，达标时毫秒级唤醒返回。

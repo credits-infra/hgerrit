@@ -271,11 +271,11 @@
 ### Task 5.2: Implement Daemon UDS RPC server and streaming thin client (`internal/daemon`)
 **Description:** Implement `uds.go`, `client.go`, and `uds_test.go` with stale-socket recovery, streaming progress frames, `tools_list`, `action`, `logs`, `status`, and `ping`, syncing `docs/architecture.md`.
 **Acceptance criteria:**
-- [ ] UDS server creates `0600` socket, cleans stale sockets, and rejects duplicate active daemon
-- [ ] `CallAction` streams `progress` frames during `wait_for_triage` and wakes immediately on quorum vote
-- [ ] Checkpoint 5A: `go test -race ./... && go vet ./...` passes
+- [x] UDS server creates `0600` socket, cleans stale sockets, and rejects duplicate active daemon
+- [x] `CallAction` streams `progress` frames during `wait_for_triage` and wakes immediately on quorum vote
+- [x] Checkpoint 5A: `go test -race ./... && go vet ./...` passes
 **Verification:**
-- [ ] `go test -race -v ./internal/daemon/... && go test -race ./... && go vet ./...`
+- [x] `go test -race -v ./internal/daemon/... && go test -race ./... && go vet ./...`
 **Dependencies:** Task 5.1
 **Files likely touched:** `internal/daemon/uds.go`, `internal/daemon/client.go`, `internal/daemon/uds_test.go`, `docs/architecture.md`
 **Estimated scope:** Medium (4 files)

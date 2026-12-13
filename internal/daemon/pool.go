@@ -212,6 +212,22 @@ func (p *Pool) MountedCount() int {
 	return len(p.engines)
 }
 
+// MountedRepoNames returns display names (or IDs) of currently mounted repositories.
+func (p *Pool) MountedRepoNames() []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := make([]string, 0, len(p.engines))
+	for _, re := range p.engines {
+		if re.RepoName != "" {
+			out = append(out, re.RepoName+" ("+re.RepoID+")")
+		} else {
+			out = append(out, re.RepoID)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // GetOrLoad resolves dir to its canonical gitCommonDir and returns a mounted RepoEngine.
 func (p *Pool) GetOrLoad(ctx context.Context, dir string) (*RepoEngine, error) {
 	repoRoot, gitCommonDir, err := ResolveRepo(dir)
