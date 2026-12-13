@@ -258,12 +258,12 @@
 ### Task 5.1: Add `Broker` hook and `internal/daemon` `RepoEngine` pool & global `Hub`
 **Description:** Add `SetOnPublish`/`SubscriberCount` to `internal/runner/broker.go`, implement `paths.go`, `repos.go`, `pool.go`, and `pool_test.go` in `internal/daemon`, and sync `docs/architecture.md`.
 **Acceptance criteria:**
-- [ ] Worktree/subdir/main repo resolve to the exact same `RepoEngine` keyed by canonical `gitCommonDir`
-- [ ] Concurrent write actions serialize via `writeMu`; `EvictIdle` closes idle engines cleanly
-- [ ] `repos.json` persists visited repos, prunes missing paths, and disambiguates colliding basenames
-- [ ] `AggregateChanges` pins `NEEDS_HUMAN` first and orders remaining changes by `updated_at` DESC
+- [x] Worktree/subdir/main repo resolve to the exact same `RepoEngine` keyed by canonical `gitCommonDir`
+- [x] Concurrent write actions serialize via `writeMu`; `EvictIdle` closes idle engines cleanly
+- [x] `repos.json` persists visited repos, prunes missing paths, and disambiguates colliding basenames
+- [x] `AggregateChanges` pins `NEEDS_HUMAN` first and orders remaining changes by `updated_at` DESC
 **Verification:**
-- [ ] `go test -race -v ./internal/runner/... ./internal/daemon/...`
+- [x] `go test -race -v ./internal/runner/... ./internal/daemon/...`
 **Dependencies:** Task 5.0
 **Files likely touched:** `internal/runner/broker.go`, `internal/daemon/paths.go`, `internal/daemon/repos.go`, `internal/daemon/pool.go`, `internal/daemon/pool_test.go`, `docs/architecture.md`
 **Estimated scope:** Medium (6 files)

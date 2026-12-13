@@ -83,7 +83,7 @@ cmd/hgerrit
 - [x] Task 5.0: 更新 `tasks/plan.md`、`tasks/todo.md` 与 `docs/architecture.md`（V1.2 Daemon 与多仓库架构）
 
 #### Wave 1: Daemon 核心池与 UDS IPC（串行）
-- [ ] Task 5.1: 扩展 `runner.Broker` 并实现 `internal/daemon` 路径路由、`repos.json`、全局 `Hub` 与 `RepoEngine` 懒加载池，同步 `docs/architecture.md`
+- [x] Task 5.1: 扩展 `runner.Broker` 并实现 `internal/daemon` 路径路由、`repos.json`、全局 `Hub` 与 `RepoEngine` 懒加载池，同步 `docs/architecture.md`
 - [ ] Task 5.2: 实现 `internal/daemon` UDS RPC 服务端与流式 Thin Client（`uds.go`、`client.go`），同步 `docs/architecture.md`（Checkpoint 5A）
 
 #### Wave 2: 消费者通道并行改造（Subagent Fan-Out）
