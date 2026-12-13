@@ -1,0 +1,43 @@
+quorum: 3
+max_rounds: 3
+reviewer_mutual_visibility: false
+
+diff_exclude:
+  - "go.sum"
+  - "internal/web/assets/diff2html.min.js"
+  - "internal/web/assets/diff2html.min.css"
+
+verified:
+  - "go vet ./..."
+  - "go test ./..."
+
+reviewers:
+  - actor: "pi"
+    driver: "exec"
+    timeout_sec: 600
+    cmd:
+      - "pi"
+      - "--no-session"
+      - "--provider"
+      - "commandcode"
+      - "--model"
+      - "deepseek/deepseek-v4.1-flash"
+      - "--tools"
+      - "read,grep,find,ls,mcp__*"
+      - "-p"
+      - >-
+        Review change {{.ChangeID}} patchset {{.Patchset}} as reviewer {{.Actor}}.
+        Working directory is {{.Worktree}}.
+        Always pass cwd="{{.Worktree}}" when calling hgerrit MCP tools (get_inbox, get_file_diff, add_thread, reply_thread, vote).
+        Focus on real bugs, concurrency/lifecycle races, security boundaries, protocol/API edge cases, and regressions in the changed files.
+        Do not modify files. File concise, actionable threads with exact file paths and line numbers, then submit your final vote (-2, -1, +1, or +2).
+
+  - actor: "neon"
+    driver: "subagent"
+
+  - actor: "hydrogen"
+    driver: "subagent"
+
+hooks:
+  on_triage_ready: []
+  on_needs_human: []
