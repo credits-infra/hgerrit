@@ -24,7 +24,23 @@ type Engine struct {
 	Store  *store.Store
 	Broker *runner.Broker
 
-	wg sync.WaitGroup
+	mcpMu      sync.RWMutex
+	mcpBaseURL string
+	wg         sync.WaitGroup
+}
+
+// SetMCPBaseURL records the daemon HTTP base URL used to render {{.MCPURL}} for exec reviewers.
+func (e *Engine) SetMCPBaseURL(baseURL string) {
+	e.mcpMu.Lock()
+	e.mcpBaseURL = strings.TrimRight(baseURL, "/")
+	e.mcpMu.Unlock()
+}
+
+// MCPBaseURL returns the configured daemon HTTP base URL, or empty when standalone.
+func (e *Engine) MCPBaseURL() string {
+	e.mcpMu.RLock()
+	defer e.mcpMu.RUnlock()
+	return e.mcpBaseURL
 }
 
 // OpenEngine opens the repository at dir and initializes config, git, store, and broker.
@@ -396,10 +412,16 @@ func (e *Engine) dispatchReviewers(ctx context.Context, changeID string, psNum i
 			continue
 		}
 
+		mcpURL := ""
+		if base := e.MCPBaseURL(); base != "" {
+			mcpURL = base + "/mcp/reviewer/" + rc.Actor
+		}
 		renderedCmd, err := config.RenderArgs(rc.Cmd, config.TemplateData{
 			Worktree: wtPath,
 			ChangeID: changeID,
 			Patchset: psNum,
+			Actor:    rc.Actor,
+			MCPURL:   mcpURL,
 		})
 		if err != nil {
 			_, _ = e.Store.UpsertReviewerRun(ctx, store.ReviewerRun{

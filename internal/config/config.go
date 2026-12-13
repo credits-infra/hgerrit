@@ -51,6 +51,8 @@ type TemplateData struct {
 	Worktree string
 	ChangeID string
 	Patchset int
+	Actor    string
+	MCPURL   string
 }
 
 // Default returns a Config populated with V1 defaults.
@@ -108,6 +110,28 @@ func Parse(data []byte) (*Config, error) {
 	return cfg, nil
 }
 
+// ValidateActor checks that an actor name is non-empty and safe for URL paths and log filenames.
+func ValidateActor(actor string) error {
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		return errors.New("actor must not be empty")
+	}
+	if actor == "." || actor == ".." || strings.Contains(actor, "..") {
+		return fmt.Errorf("actor %q must not contain '.' or '..' segments", actor)
+	}
+	for i := 0; i < len(actor); i++ {
+		c := actor[i]
+		isValid := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '-'
+		if !isValid {
+			return fmt.Errorf("actor %q contains invalid character %q (allowed: A-Z, a-z, 0-9, '.', '_', '-')", actor, c)
+		}
+	}
+	return nil
+}
+
 // Validate checks configuration invariants and applies per-reviewer defaults.
 func (c *Config) Validate() error {
 	if c.Quorum < 1 {
@@ -121,8 +145,8 @@ func (c *Config) Validate() error {
 	for i := range c.Reviewers {
 		r := &c.Reviewers[i]
 		r.Actor = strings.TrimSpace(r.Actor)
-		if r.Actor == "" {
-			return fmt.Errorf("reviewers[%d]: actor must not be empty", i)
+		if err := ValidateActor(r.Actor); err != nil {
+			return fmt.Errorf("reviewers[%d]: %w", i, err)
 		}
 		if _, exists := seenActors[r.Actor]; exists {
 			return fmt.Errorf("reviewers[%d]: duplicate actor %q", i, r.Actor)

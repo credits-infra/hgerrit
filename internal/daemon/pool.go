@@ -178,6 +178,7 @@ type Pool struct {
 	repos       *RepoRegistry
 	hub         *Hub
 	idleTimeout time.Duration
+	mcpBaseURL  string
 	closed      bool
 }
 
@@ -203,6 +204,16 @@ func (p *Pool) Hub() *Hub {
 // RepoRegistry returns the persistent repos.json manager.
 func (p *Pool) RepoRegistry() *RepoRegistry {
 	return p.repos
+}
+
+// SetMCPBaseURL stores the daemon HTTP base URL and propagates it to all mounted engines.
+func (p *Pool) SetMCPBaseURL(baseURL string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.mcpBaseURL = baseURL
+	for _, re := range p.engines {
+		re.Engine.SetMCPBaseURL(baseURL)
+	}
 }
 
 // MountedCount returns the number of currently open RepoEngines.
@@ -284,6 +295,9 @@ func (p *Pool) GetOrLoadAcquired(ctx context.Context, dir string) (*RepoEngine, 
 	if err != nil {
 		p.mu.Unlock()
 		return nil, nil, err
+	}
+	if p.mcpBaseURL != "" {
+		eng.SetMCPBaseURL(p.mcpBaseURL)
 	}
 
 	re := &RepoEngine{

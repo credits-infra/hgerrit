@@ -97,6 +97,21 @@ func TestParseValidationErrors(t *testing.T) {
 			want: "actor must not be empty",
 		},
 		{
+			name: "actor with slash",
+			yaml: "reviewers:\n  - actor: foo/bar\n    driver: subagent\n",
+			want: "invalid character",
+		},
+		{
+			name: "actor with spaces",
+			yaml: "reviewers:\n  - actor: \"pi deepseek\"\n    driver: subagent\n",
+			want: "invalid character",
+		},
+		{
+			name: "actor dotdot",
+			yaml: "reviewers:\n  - actor: a..b\n    driver: subagent\n",
+			want: "must not contain",
+		},
+		{
 			name: "duplicate actor",
 			yaml: "reviewers:\n  - actor: a\n    driver: subagent\n  - actor: a\n    driver: subagent\n",
 			want: "duplicate actor",
@@ -132,22 +147,33 @@ func TestRenderArgs(t *testing.T) {
 	args := []string{
 		"pi",
 		"--cwd", "{{.Worktree}}",
-		"--prompt", "Review {{.ChangeID}} ps{{.Patchset}}",
+		"--prompt", "Review {{.ChangeID}} ps{{.Patchset}} actor={{.Actor}} url={{.MCPURL}}",
 	}
 	got, err := RenderArgs(args, TemplateData{
 		Worktree: "/tmp/wt/ps2",
 		ChangeID: "chg-123",
 		Patchset: 2,
+		Actor:    "pi-deepseek",
+		MCPURL:   "http://127.0.0.1:18080/mcp/reviewer/pi-deepseek",
 	})
 	if err != nil {
 		t.Fatalf("RenderArgs failed: %v", err)
 	}
-	want := []string{"pi", "--cwd", "/tmp/wt/ps2", "--prompt", "Review chg-123 ps2"}
+	want := []string{"pi", "--cwd", "/tmp/wt/ps2", "--prompt", "Review chg-123 ps2 actor=pi-deepseek url=http://127.0.0.1:18080/mcp/reviewer/pi-deepseek"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 
 	if _, err := RenderArgs([]string{"{{.Unknown}}"}, TemplateData{}); err == nil {
 		t.Fatal("expected error for unknown template field")
+	}
+
+	if err := ValidateActor("pi-deepseek_v4.1"); err != nil {
+		t.Fatalf("expected valid actor, got %v", err)
+	}
+	for _, bad := range []string{"", ".", "..", "a..b", "a/b", "a b", "a?b=1"} {
+		if err := ValidateActor(bad); err == nil {
+			t.Fatalf("expected ValidateActor(%q) to fail", bad)
+		}
 	}
 }

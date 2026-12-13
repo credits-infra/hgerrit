@@ -200,7 +200,7 @@ type triageThreadInput struct {
 
 type waitForTriageInput struct {
 	ChangeID   string `json:"change_id" flag:"change-id" required:"true" desc:"Target change ID"`
-	TimeoutSec int    `json:"timeout_sec" flag:"timeout-sec" default:"90" desc:"Bounded wait duration in seconds (default 90)"`
+	TimeoutSec int    `json:"timeout_sec" flag:"timeout-sec" default:"90" desc:"Max wait duration in seconds; returns immediately on quorum or escalation. Set to your harness's max tool timeout if immediate wakeup is supported, otherwise omit or keep >= 90."`
 }
 
 type humanOverrideInput struct {
@@ -310,7 +310,7 @@ func (r *Registry) registerAll() {
 			return r.engine.FinalizeTriage(ctx, inv.Actor, in.ChangeID)
 		})
 
-	register(r, "wait_for_triage", "Bounded long-poll waiting for review quorum or human escalation",
+	register(r, "wait_for_triage", "Wait for review quorum or human escalation (returns immediately when ready; set timeout_sec to harness max if early wakeup is supported, otherwise >= 90s)",
 		[]string{core.RoleOrchestrator, core.RoleHuman}, false,
 		func(ctx context.Context, inv Invocation, in *waitForTriageInput) (any, error) {
 			return r.waitForTriage(ctx, inv, in)
