@@ -1,66 +1,73 @@
-# CLI 与 MCP 双通道规范
+# CLI 与 MCP 使用规范
 
-`internal/actions` 通过结构体 Tag 统一生成 MCP JSON Schema 与 CLI 参数定义，并在调用入口硬性校验角色权限与 `HumanOnly` 边界。两个通道共用同一套核心逻辑，确保参数校验、返回值结构和状态流转保持一致。
+`internal/actions` 是整个工具的单一接口定义层：它根据 Go 结构体上的 Tag，同时生成 MCP 工具的 JSON Schema 与 CLI 子命令参数定义，并在入口处统一检查调用者角色与 `HumanOnly` 限制。无论是通过命令行还是通过 MCP 协议操作 `hgerrit`，底层执行的是同一套逻辑，返回数据结构和状态变化也保持一致。
 
 ## 角色权限矩阵
 
-| Action（MCP） | CLI 子命令 | 允许角色 | `HumanOnly` | 说明 |
+| Action（MCP 工具名） | CLI 子命令 | 允许角色 | `HumanOnly` | 说明 |
 | --- | --- | --- | --- | --- |
-| `create_change` | `create-change` | `orchestrator`, `human` | 否 | 基于当前 `HEAD` 初始化 Change |
-| `list_changes` | `list-changes` | 全部角色 | 否 | 列出仓库内全部 Change |
-| `get_change` | `get-change` | `orchestrator`, `human` | 否 | 获取 Change 完整明细与审计日志 |
-| `upload_patchset` | `upload-patchset` | `orchestrator`, `executor`, `human` | 否 | 采集无损快照并触发 `Verified` 与审校 |
-| `get_todo_fix` | `get-todo-fix` | `orchestrator`, `executor`, `human` | 否 | 获取隔离后的待修复清单 |
-| `get_inbox` | `get-inbox` | `reviewer`, `human` | 否 | 获取工作树路径、Diff 摘要与可见线程 |
-| `get_file_diff` | `get-file-diff` | `orchestrator`, `reviewer`, `human` | 否 | 按需拉取单文件 Diff / Interdiff |
-| `get_triage_inbox` | `get-triage-inbox` | `orchestrator`, `human` | 否 | 获取 Triage 汇总视图与 `-2` 锁定状态 |
-| `add_thread` | `add-thread` | `reviewer`, `human` | 否 | 提交行级审校线程 |
-| `reply_thread` | `reply-thread` | `orchestrator`, `reviewer`, `human` | 否 | 回复审校线程（`DISPUTED` 续审须附反例） |
-| `vote` | `vote` | `reviewer` | 否 | 投出 `Code-Review`（`-2`/`-1`/`+1`/`+2`） |
-| `triage_thread` | `triage-thread` | `orchestrator`, `human` | 否 | 逐条裁决 `ACCEPT` / `DISPUTE` / `WONTFIX` |
-| `finalize_triage` | `finalize-triage` | `orchestrator`, `human` | 否 | 汇总裁决并推进状态 |
-| `wait_for_triage` | `wait-for-triage` | `orchestrator`, `human` | 否 | 有界长轮询等待进入 Triage 或仲裁 |
-| `export_md` | `export-md` | `orchestrator`, `human` | 否 | 导出 Markdown 审校摘要 |
-| `human_override` | `human-override` | `human` | 是 | 强制 `+1` 放行或 `-1` 打回 |
-| `reviewer_skip` | `reviewer-skip` | `human` | 是 | 跳过卡死审校节点并重算 Quorum |
-| `close_change` | `close-change` | `human` | 是 | 清理对应引用与 Worktree 并关闭 Change |
-| `gc` | `gc` | `human` | 是 | 回收孤儿 Worktree 目录 |
+| `create_change` | `create-change` | `orchestrator`、`human` | 否 | 以当前 `HEAD` 为基线创建 Change |
+| `list_changes` | `list-changes` | 全部角色 | 否 | 列出当前仓库中的所有 Change |
+| `get_change` | `get-change` | `orchestrator`、`human` | 否 | 查询 Change 完整状态、投票与审计日志 |
+| `upload_patchset` | `upload-patchset` | `orchestrator`、`executor`、`human` | 否 | 采集工作区快照，运行 `Verified` 检查并启动评审 |
+| `get_todo_fix` | `get-todo-fix` | `orchestrator`、`executor`、`human` | 否 | 获取待修复任务清单（仅包含通过整理或校验生成的任务） |
+| `get_inbox` | `get-inbox` | `reviewer`、`human` | 否 | 获取 Worktree 路径、差异摘要及允许查看的 Thread |
+| `get_file_diff` | `get-file-diff` | `orchestrator`、`reviewer`、`human` | 否 | 获取单个文件的 Diff 或相邻 Patchset 间的 Interdiff |
+| `get_triage_inbox` | `get-triage-inbox` | `orchestrator`、`human` | 否 | 获取待整理的全部 Thread、投票矩阵与 `-2` 锁定状态 |
+| `add_thread` | `add-thread` | `reviewer`、`human` | 否 | 在当前 Patchset 上发表行级评审评论 |
+| `reply_thread` | `reply-thread` | `orchestrator`、`reviewer`、`human` | 否 | 回复已有 Thread（续评 `DISPUTED` 状态时必须提供反例） |
+| `vote` | `vote` | `reviewer` | 否 | 投出 `Code-Review` 分数（`-2`、`-1`、`+1` 或 `+2`） |
+| `triage_thread` | `triage-thread` | `orchestrator`、`human` | 否 | 对单条 Thread 给出裁决（`ACCEPT`、`DISPUTE` 或 `WONTFIX`） |
+| `finalize_triage` | `finalize-triage` | `orchestrator`、`human` | 否 | 汇总本轮裁决结果并推进 Change 状态 |
+| `wait_for_triage` | `wait-for-triage` | `orchestrator`、`human` | 否 | 有时间上限地等待评审达到 `Quorum` 或进入人工处理状态 |
+| `export_md` | `export-md` | `orchestrator`、`human` | 否 | 导出适合粘贴到 Pull Request 说明中的 Markdown 摘要 |
+| `human_override` | `human-override` | `human` | 是 | 执行人工决定（`+1` 批准通过，`-1` 退回修复） |
+| `reviewer_skip` | `reviewer-skip` | `human` | 是 | 跳过无响应的 Reviewer 并重新计算 `Quorum` |
+| `close_change` | `close-change` | `human` | 是 | 删除对应引用与 Worktree，将 Change 标为 `CLOSED` |
+| `gc` | `gc` | `human` | 是 | 清理已关闭或失去关联的残留 Worktree 目录 |
 
-## MCP 通道行为规范
+## MCP 通道说明
 
-通过 `hgerrit mcp serve --role <role> --actor <actor>`（兼容 `hgerrit mcp`）启动 STDIO JSON-RPC 2.0 服务端，内部日志全部写入 `stderr` 或 `.git/hgerrit/debug.log`，确保 `stdout` 仅输出合法 JSON-RPC 帧：
+运行 `hgerrit mcp serve --role <role> --actor <actor>`（也兼容简写 `hgerrit mcp`）即可启动 STDIO JSON-RPC 2.0 服务。所有内部调试信息都会写入 `stderr` 或 `.git/hgerrit/debug.log`，确保 `stdout` 仅输出标准的 JSON-RPC 消息。参数 `--role`、`--actor`、`--repo`、`--socket` 和 `--standalone` 既可以写在 `mcp serve` 之前，也可以写在 `mcp serve` 之后。
 
-- **默认 UDS 代理模式**：`internal/mcp/proxy.go` 携带当前 `cwd`（或 `--repo`）将 `tools/list` 与 `tools/call` 请求转发至 Daemon UDS，不直接打开本地数据库；接收到流式 `progress` 帧后实时转换为 MCP `notifications/progress` 输出。
-- **独立兜底模式（`--standalone`）**：本地直连 `.git/hgerrit/state.db` 运行，用于未启动 Daemon 时的单次离线调用。
-- **动态工具裁剪**：`tools/list` 仅暴露当前 `--role` 获准调用且非 `HumanOnly` 的 Action。
-- **有界长轮询**：`wait_for_triage` 默认等待 `90` 秒；若调用参数携带 `_meta.progressToken`，期间投票数变化时持续发送 `notifications/progress`；到达可裁决状态立即返回 `TriageInbox`，超时则安全返回 `ready: false` 与 `next_poll_hint`。
+- **默认 UDS 转发模式**：`internal/mcp/proxy.go` 会携带调用方工作目录（或 `--repo` 指定的路径），把 `tools/list` 与 `tools/call` 请求经由 UDS 转发给用户级常驻 Daemon 处理，并在收到流式 `progress` 帧时即时转为 MCP `notifications/progress` 通知输出。如果 Daemon 尚未运行，接口会明确提示启动 `hgerrit daemon` 或改用 `--standalone`。
+- **离线单次模式（`--standalone`）**：传入该参数时，MCP 服务直接打开本地 `.git/hgerrit/state.db` 运行，适合无 Daemon 场景下的单仓库临时调用。
+- **按角色裁剪工具清单**：调用 `tools/list` 时，系统只返回当前 `--role` 有权访问、且 `HumanOnly` 为“否”的工具。
+- **有界长等待（`wait_for_triage`）**：每次调用默认最多等待 `90` 秒；如果请求参数带有 `_meta.progressToken`，期间每当投票数发生变化，服务端都会推送进度通知。状态一旦进入可裁决或需要人工处理阶段，接口会立刻返回完整 `TriageInbox`；若超时仍未就绪，则安全返回 `ready: false` 及 `next_poll_hint` 提示再次轮询。
 
-## CLI 通道与终端护栏
+## CLI 命令与人工操作保护
 
-CLI 自动把注册表内的全部 Action 挂载为 kebab-case 子命令，默认作为薄客户端通过 UDS 连接用户级 Daemon 执行；若检测到 Daemon 未运行，命令行给出启动提示（可传 `--standalone` 回退至单次本地直连模式）。
+CLI 会把注册表中的每个 Action 自动映射为短横线分隔的子命令。默认情况下，所有命令通过 UDS 将请求发送至用户级常驻 Daemon；如果你传入相对路径作为 `--repo`，客户端会在发送前基于调用方的当前工作目录自动转换为绝对路径。
 
-全局参数支持 `--json`、`--role`、`--actor`、`--repo <path>`、`--socket <path>` 与 `--standalone`，并附带以下专用命令：
+全局参数包括 `--json`、`--role`、`--actor`、`--repo <path>`、`--socket <path>` 与 `--standalone`。系统同时提供以下内置控制命令：
 
-- `hgerrit daemon [--foreground] [--listen 127.0.0.1:18080] [--idle-timeout 10m]`：启动用户级常驻 Daemon（默认后台托管，传 `--foreground` 保持前台输出日志）。
-- `hgerrit daemon status`：查询 Daemon PID、监听端口、Token 路径与已挂载仓库列表。
-- `hgerrit mcp serve`：启动 MCP STDIO 代理服务端（保留 `hgerrit mcp` 兼容入口）。
-- `hgerrit logs <change-id> <actor> [--patchset N]`：经 Daemon 或本地读取 `.git/hgerrit/logs/` 下的原始运行日志。
-- `hgerrit reviewer skip --change-id <id> --actor <name>`：`reviewer-skip` 的快捷别名。
-- `hgerrit export --md --change-id <id>`：`export-md` 的快捷别名。
-- `hgerrit ui [--change <id>] [--watch] [--port N]`：默认从 Daemon 读取 `ui.token` 并打开常驻面板（传入 `--standalone` 时拉起单仓临时服务）。
+- `hgerrit daemon [--foreground] [--listen 127.0.0.1:18080] [--socket <path>] [--idle-timeout 10m]`：启动用户级常驻 Daemon。默认在后台运行并等待服务就绪；传入 `--foreground` 可在前台持续运行。
+- `hgerrit daemon status`：查询运行中 Daemon 的进程号（PID）、HTTP 监听地址、`ui.token` 路径与已挂载仓库列表。
+- `hgerrit mcp serve`：启动 MCP STDIO 服务（也支持简写 `hgerrit mcp`）。
+- `hgerrit logs <change-id> <actor> [--patchset N]`：通过 Daemon 或本地直接读取 `.git/hgerrit/logs/` 下的纯文本执行日志。UDS 查询会对 `change_id` 与 `actor` 名称做安全校验，并将单次返回内容限制在 `12 MB` 以内。
+- `hgerrit reviewer skip --change-id <id> --actor <name>`：`reviewer-skip` 命令的便捷写法。
+- `hgerrit export --md --change-id <id>`：`export-md` 命令的便捷写法。
+- `hgerrit ui [--change <id>] [--watch] [--port N]`：默认读取 Daemon 的 `ui.token` 并生成带授权参数的本地网页地址；如果同时传入 `--standalone`，则在本地临时启动单仓库 Web 服务。
 
-执行任何 `HumanOnly` 命令时，`HumanGuard` 在本机端先行拦截带有 `HGERRIT_AGENT` 环境变量的调用，调用 `golang.org/x/term` 校验标准输入为真实交互式终端（`isatty`），并在二次确认后才转发至 Daemon。
+当执行 `human-override`、`reviewer-skip`、`close-change` 或 `gc` 等 `HumanOnly` 命令时，本地 CLI 中的 `HumanGuard` 会先进行两项检查，通过后才向 Daemon 或本地引擎发起请求：
 
-## 双通道一致性校验
+1. 检查当前环境变量中是否存在 `HGERRIT_AGENT`，如果存在则直接拦截报错，防止外部 Agent 子进程借用 CLI 触发人工权限操作。
+2. 调用 `golang.org/x/term` 检验标准输入是否为真实交互式终端（`isatty`），并要求你在终端中输入确认后继续。
 
-`internal/parity` 通过静态契约扫描与动态双通道对拍保障 CLI 与 MCP 对等：
+## CLI 与 MCP 一致性测试
 
-- **静态契约扫描**：校验注册表、CLI 帮助清单、参数 Schema 与按角色裁剪的 MCP `tools/list` 1:1 对齐，确认 `HumanOnly` 操作在 MCP 中完全不可见。
-- **动态双通道对拍**：在两个临时仓库内分别通过 `hgerrit --json` 与内存 Pipe MCP 执行同一组流转与越权拦截用例，断言返回载荷、SQLite 全表快照及 `refs/hgerrit/*` Tree SHA 完全一致。
+`internal/parity` 包通过两层自动化测试保障 CLI 与 MCP 通道行为一致：
 
-执行 `go test -race -v ./internal/parity/...` 即可运行全部对拍校验。
+- **静态契约检查**：对比注册表、`--help` 帮助列表、参数 JSON Schema 与各角色下 MCP `tools/list` 的输出，确认所有 `HumanOnly` 操作在 MCP 通道中均处于隐藏状态。
+- **并行状态校验**：在两个相互独立的临时 Git 仓库中，分别使用 `hgerrit --json` 命令行与内存直连的 MCP 通道执行相同的完整评审流程及越权拦截用例，并比对两边的返回内容、SQLite 全表快照以及 `refs/hgerrit/*` 的 Tree SHA 是否完全相同。
+
+你可以在仓库根目录运行以下命令执行上述检查：
+
+```bash
+go test -race -v ./internal/parity/...
+```
 
 ## 边界与限制
 
-- 所有标记 `HumanOnly` 的操作只允许在交互式 CLI 或带 Token 的 Web 界面触发，MCP 通道一律拦截。
-- `executor` 仅可访问 `list_changes`、`upload_patchset` 与 `get_todo_fix`，无法读取原始评论或投票。
+- 标记为 `HumanOnly` 的操作只允许在人类交互式终端或带有效鉴权凭证的本地 Web 界面中触发，MCP 通道会在入口处直接拒绝。
+- 拥有 `executor` 身份的调用方只能访问 `list_changes`、`upload_patchset` 与 `get_todo_fix` 三个操作，无法读取 Reviewer 的原始行级评论或投票内容。

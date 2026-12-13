@@ -1,14 +1,14 @@
-# 配置说明
+# 配置说明与子进程日志
 
-执行 `hgerrit` 时，配置加载器会依次读取仓库私有配置、项目根目录配置和内置默认值。团队可以把共享审校规则放进项目根目录的 `.hgerrit.yaml`，把个人模型配置放进 `.git/hgerrit/config.yaml`。
+执行 `hgerrit` 时，配置加载器会按照固定顺序查找配置文件：先检查仓库私有的 `.git/hgerrit/config.yaml`，再检查项目根目录的 `.hgerrit.yaml`，最后回退到内置默认值。你可以把团队通用的规则提交到根目录的 `.hgerrit.yaml`，把个人偏好的 Reviewer 模型写进不会被 Git 追踪的 `.git/hgerrit/config.yaml`。
 
 ## 加载优先级
 
-配置查找按以下顺序命中即止，不会做字段级深度合并：
+配置查找按以下顺序命中即止，命中高优先级文件后，系统直接使用该文件的配置，不会与低优先级文件做字段合并：
 
-1. `<git-common-dir>/hgerrit/config.yaml`（本地仓库私有，Git 自动忽略，适用于多 Worktree 共享）
-2. `<repo-root>/.hgerrit.yaml`（可随仓库提交的团队基线配置）
-3. 内置默认值（`quorum: 2`、`max_rounds: 3`、`reviewer_mutual_visibility: false`）
+1. `<git-common-dir>/hgerrit/config.yaml`（仓库私有配置，适合个人调整模型或在不同 Worktree 间共享）。
+2. `<repo-root>/.hgerrit.yaml`（可提交至版本库的团队共享基线配置）。
+3. 内置默认值（`quorum: 2`、`max_rounds: 3`、`reviewer_mutual_visibility: false`）。
 
 ## 完整配置示例
 
@@ -26,14 +26,25 @@ verified:
   - "golangci-lint run"
 
 reviewers:
-  # 跨 Harness：hgerrit 并发拉起外部 CLI 进程
-  - actor: "kimi-k3.1"
+  # 外部进程方式：hgerrit 并发启动独立的 CLI 进程，通过 hgerrit MCP 提交意见与投票
+  - actor: "pi-deepseek"
     driver: "exec"
-    timeout_sec: 300
-    cmd: ["pi", "run", "--model", "kimi-k3.1-pro", "--cwd", "{{.Worktree}}", "--prompt", "Review change {{.ChangeID}} ps{{.Patchset}} via hgerrit MCP"]
+    timeout_sec: 600
+    cmd:
+      - "pi"
+      - "-a"
+      - "--no-session"
+      - "--provider"
+      - "commandcode"
+      - "--model"
+      - "deepseek/deepseek-v4.1-flash"
+      - "--tools"
+      - "read,grep,find,ls,mcp__*"
+      - "-p"
+      - "Review change {{.ChangeID}} patchset {{.Patchset}} in {{.Worktree}} using hgerrit MCP tools (get_inbox, get_file_diff, add_thread, vote)."
 
-  # 同 Harness：upload_patchset 返回待派发清单，由当前 Harness 启动 Sub-agent
-  - actor: "qwen4-max"
+  # 当前 Harness 协同方式：upload_patchset 返回待派发列表，由当前调度器启动 Sub-agent
+  - actor: "neon"
     driver: "subagent"
 
 hooks:
@@ -41,38 +52,44 @@ hooks:
   on_needs_human: ["hgerrit", "ui", "--change", "{{.ChangeID}}"]
 ```
 
-## 字段字典与校验规则
+如果使用上述 `pi` 命令行配置，你可以预先把 `hgerrit` 注册到 `pi` 的全局 MCP 配置（`~/.pi/agent/mcp.json`）中，让它在任意仓库下直接连接用户级 Daemon：
+
+```bash
+pi mcp add hgerrit --exposure direct -- /path/to/hgerrit mcp serve --role reviewer --actor pi-deepseek
+```
+
+## 字段说明与校验规则
 
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `quorum` | `int` | `2` | 触发 `CODE_ORCHESTRATOR_TRIAGE` 所需的最小有效投票数，必须 `>= 1` |
-| `max_rounds` | `int` | `3` | 单次 Change 允许的审校轮次上限，必须 `>= 1` |
-| `reviewer_mutual_visibility` | `bool` | `false` | 控制同轮审校期间 Reviewer 能否看到其他 Reviewer 的历史评论 |
-| `diff_exclude` | `[]string` | `[]` | 传入 Git Diff 的 `:(exclude)` 过滤模式列表 |
-| `verified` | `[]string` | `[]` | `upload_patchset` 时按序执行的本地确定性校验命令 |
-| `reviewers[].actor` | `string` | 必填 | 审校者唯一标识，同一配置内禁止重复 |
-| `reviewers[].driver` | `string` | 必填 | 仅支持 `exec`（拉起外部进程）与 `subagent`（交由当前 Harness 派发） |
-| `reviewers[].cmd` | `[]string` | `[]` | `driver: "exec"` 时必填，支持 Go 模板占位符 |
-| `reviewers[].timeout_sec` | `int` | `300` | 外部 `exec` 审校进程超时时间（秒），设为 `0` 时采用默认值 |
-| `hooks.on_triage_ready` | `[]string` | `[]` | 进入 `CODE_ORCHESTRATOR_TRIAGE` 后触发的命令 |
-| `hooks.on_needs_human` | `[]string` | `[]` | 进入 `NEEDS_HUMAN` 后触发的命令 |
+| `quorum` | `int` | `2` | 推进至 `CODE_ORCHESTRATOR_TRIAGE` 所需的最小有效投票数，必须 `>= 1` |
+| `max_rounds` | `int` | `3` | 单次 Change 允许评审的最大轮次，必须 `>= 1` |
+| `reviewer_mutual_visibility` | `bool` | `false` | 控制同轮评审期间，Reviewer 能否看到其他 Reviewer 已提交的评论 |
+| `diff_exclude` | `[]string` | `[]` | 传给 Git Diff 的 `:(exclude)` 路径过滤规则列表 |
+| `verified` | `[]string` | `[]` | 每次上传 Patchset 时按顺序执行的本地校验命令 |
+| `reviewers[].actor` | `string` | 必填 | Reviewer 的唯一名称，同一配置文件内不允许重复 |
+| `reviewers[].driver` | `string` | 必填 | 支持 `exec`（启动外部 CLI 进程）和 `subagent`（由当前 Harness 调度） |
+| `reviewers[].cmd` | `[]string` | `[]` | 当 `driver` 为 `exec` 时必填，支持 Go 模板占位符 |
+| `reviewers[].timeout_sec` | `int` | `300` | 外部 `exec` 进程超时时间（秒），填写 `0` 时自动使用默认值 `300` |
+| `hooks.on_triage_ready` | `[]string` | `[]` | 状态进入 `CODE_ORCHESTRATOR_TRIAGE` 后异步触发的外部命令 |
+| `hooks.on_needs_human` | `[]string` | `[]` | 状态进入 `NEEDS_HUMAN` 后异步触发的外部命令 |
 
 ## 模板变量
 
-`reviewers[].cmd` 与 `hooks.*` 参数数组支持以下三个 Go `text/template` 变量：
+`reviewers[].cmd` 与 `hooks.*` 命令数组支持以下三个 Go `text/template` 占位符变量：
 
-- `{{.Worktree}}`：当前 Patchset 只读工作树绝对路径
-- `{{.ChangeID}}`：当前 Change ID
-- `{{.Patchset}}`：当前 Patchset 编号（整数）
+- `{{.Worktree}}`：当前 Patchset 只读 Worktree 的绝对路径。
+- `{{.ChangeID}}`：当前 Change ID。
+- `{{.Patchset}}`：当前 Patchset 编号（整数）。
 
-## 子进程日志与环境变量
+## 子进程环境变量与日志保存
 
-`internal/runner` 拉起 `verified` 命令或 `driver: "exec"` 外部审校进程时，统一执行以下运行时封装：
+当 `internal/runner` 运行 `verified` 命令或 `driver: "exec"` 外部 Reviewer 进程时，会统一做以下运行环境准备：
 
-- **环境变量注入**：自动设置 `NO_COLOR=1`、`TERM=dumb` 与 `HGERRIT_AGENT=1`，关闭彩色控制符与动态进度条，同时阻止子进程调用人工专属指令。
-- **双路输出落盘**：合并捕获 `stdout` 与 `stderr`，同步写入 `<git-common-dir>/hgerrit/logs/<change-id>/ps<N>/<actor>.log` 并按 100ms 窗口批量推送至内存 SSE 广播通道。
+- **环境变量注入**：自动附加 `NO_COLOR=1`、`TERM=dumb` 与 `HGERRIT_AGENT=1`，抑制彩色控制符和交互式进度条干扰日志，同时确保子进程触发 `HumanOnly` 命令时能被本地终端检查拦截。
+- **双路日志采集**：命令的标准输出与标准错误会被合并，实时写入 `<git-common-dir>/hgerrit/logs/<change-id>/ps<N>/<actor>.log`，同时以 `100 ms` 为窗口批量推送到内存 SSE 频道供前端展示。
 
 ## 边界与限制
 
-- 缺失配置文件时不报错，直接回退内置默认值；配置文件存在且 YAML 解析或字段校验失败时，命令直接中止并返回明确错误。
-- 使用未定义的模板字段（如 `{{.Unknown}}`）会触发 `missingkey=error` 报错，防止静默拼出错误命令。
+- 当配置文件完全不存在时，程序不会报错，会自动回退至内置默认值；一旦配置文件存在但 YAML 语法错误或字段校验失败，命令会立即中止并提示详细错误位置。
+- 命令数组中的模板开启了 `missingkey=error` 检查，使用未定义的占位符（例如 `{{.Unknown}}`）会直接报错退出，防止拼装出错误的外部命令。

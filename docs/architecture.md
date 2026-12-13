@@ -1,86 +1,112 @@
 # `hgerrit` 系统架构设计
 
-`hgerrit` 是运行在本地 Git 仓库 `.git/hgerrit/` 目录下的无头代码审校引擎，采用单一事实来源 `internal/core` 配合声明式 Action 注册表 `internal/actions`，在本地实现 Patchset 快照、Interdiff 对比、双轴投票与人工仲裁闭环。简单来说，它把传统代码评审流水线搬进本地 `.git/` 目录，平时静默执行，仅在模型陷入僵局或达到熔断条件时拉起本地 Web 界面交由开发者裁决。
+`hgerrit` 是一个直接在本地 Git 仓库 `.git/hgerrit/` 目录内运行的代码评审引擎。它围绕唯一的核心状态引擎 `internal/core` 和统一的 Action 注册表 `internal/actions` 构建，提供 Patchset 无损快照、Interdiff 对比、双轴投票与人工最终决定功能。日常运行时，你可以把自动化评审放在后台执行；如果 Reviewers 在给定轮次内无法达成一致，或者出现多个 `-2` 否决意见，系统会切入等待人工处理状态，由你打开本地 Web 界面查看差异并做出决定。
 
-## 模块分层与依赖关系
+## 模块分层与运行时路径
+
+整个系统编译为单一二进制文件 `hgerrit`，按运行方式分为“常驻 Daemon + 客户端转发”和“`--standalone` 本地直连”两条入口，共用同一套底层引擎：
 
 ```text
 cmd/hgerrit
-  └── internal/cli          # 人类终端通道（自动挂载 Action、--json、isatty 护栏）
-        ├── internal/web    # 按需本地 HTTP + SSE 服务与离线单文件前端
-        └── internal/actions# 声明式注册表（Struct Tag -> MCP Schema / CLI Flags + RBAC）
-  └── internal/mcp          # Agent STDIO JSON-RPC 通道（角色锁定、wait_for_triage）
-        └── internal/actions
-              └── internal/core   # 状态机、双轴投票、收敛护栏与视图隔离
-                    ├── internal/config # YAML 配置加载与命令模板渲染
-                    ├── internal/gitx   # Git Plumbing、无损快照与只读 Worktree
-                    ├── internal/store  # SQLite WAL 持久化与 BEGIN IMMEDIATE 事务
-                    └── internal/runner # 子进程双路日志与 100ms 批量 SSE 广播
+  ├── internal/cli            # CLI 入口（支持 UDS 客户端转发、--standalone 直连与终端人工校验）
+  ├── internal/mcp            # MCP STDIO 通道（UDS Proxy 转发与 --standalone 本地直连服务）
+  ├── internal/daemon         # 用户级常驻服务（RepoEngine 池、单写者锁、UDS RPC、全局事件中心）
+  │     ├── internal/web      # 本地 HTTP + SSE 服务与内嵌单文件前端页面
+  │     └── internal/actions  # 统一注册表（由 Struct Tag 生成 MCP Schema、CLI 参数与角色权限）
+  │           └── internal/core     # 状态机、双轴投票、防循环规则与信息隔离
+  │                 ├── internal/config # YAML 配置加载与模板替换
+  │                 ├── internal/gitx   # Git 底层命令封装、临时索引快照与只读 Worktree
+  │                 ├── internal/store  # SQLite WAL 持久化与 BEGIN IMMEDIATE 事务
+  │                 └── internal/runner # 子进程日志双路写入与 100 ms 批量 SSE 广播
+  └── internal/parity         # CLI 与 MCP 双通道契约及一致性测试
 ```
 
-## 技术栈与依赖边界
+## 技术选型
 
 | 层次 | 选型 | 说明 |
 | --- | --- | --- |
-| 运行时 | Go（`github.com/endcredits/hgerrit`） | 单二进制交付，标准库承载 CLI、JSON-RPC、HTTP 与 SSE |
-| 持久化 | `modernc.org/sqlite` | 纯 Go SQLite 实现，免 CGO，便于跨平台编译 |
-| 配置与终端 | `gopkg.in/yaml.v3`、`golang.org/x/term` | 解析 `.hgerrit.yaml` 并校验人工操作的交互式终端 |
-| 版本控制 | 宿主机原生 `git >= 2.20` | 通过 Plumbing 命令操作独立引用与工作树 |
-| 前端资源 | `//go:embed` 单文件 HTML + 离线 `diff2html` | 遵循 Ant Design Design Tokens 与原生 Web 平台能力，零外部请求 |
+| 运行时 | Go（`github.com/endcredits/hgerrit`） | 单二进制交付，使用标准库实现 CLI、JSON-RPC、HTTP 与 SSE |
+| 持久化 | `modernc.org/sqlite` | 纯 Go SQLite 实现，无需 CGO，便于跨平台编译 |
+| 配置与终端 | `gopkg.in/yaml.v3`、`golang.org/x/term` | 解析配置文件，并在执行人工操作时校验真实交互式终端 |
+| 版本控制 | 宿主机 `git >= 2.20` | 通过底层 Plumbing 命令维护自定义引用与只读 Worktree |
+| 前端界面 | `//go:embed` 单文件 HTML + 离线 `diff2html` | 基于 Ant Design Design Tokens 与原生 Web API 构建，不发起外部网络请求 |
 
 ## 运行时存储布局
 
-所有运行期数据收口在 `git rev-parse --git-common-dir` 解析出的公共 `.git/hgerrit/` 目录下：
+项目内的数据和用户级的常驻服务配置分开存放，各自负责不同的职责：
+
+### 仓库级评审目录
+
+每个仓库的所有评审数据都集中保存在 `git rev-parse --git-common-dir` 解析出的公共 `.git/hgerrit/` 目录下：
 
 ```text
 .git/hgerrit/
-├── config.yaml                  # 可选仓库私有配置（优先于项目根目录 .hgerrit.yaml）
-├── state.db                     # SQLite 状态库（WAL 模式）
-├── debug.log                    # MCP STDIO 模式下的内部调试日志
-├── worktrees/<change-id>/ps<N>/ # 只读 detached worktree（文件权限 0444）
-└── logs/<change-id>/ps<N>/      # verified 与各外部 Reviewer 的纯文本执行日志
+├── config.yaml                    # 可选仓库私有配置（优先级高于根目录 .hgerrit.yaml）
+├── state.db                       # SQLite 状态库（WAL 模式）
+├── debug.log                      # MCP STDIO 模式下记录的调试日志
+├── worktrees/<change-id>/ps<N>/   # 只读 detached worktree（清除写权限位，文件权限 0444）
+└── logs/<change-id>/ps<N>/        # Verified 与外部 Reviewer 子进程的纯文本执行日志
 ```
 
-在多 Worktree 协作场景下，上述路径通过 `--git-common-dir` 统一收口到主仓库公共目录，确保跨目录调用指向同一份状态库。
+当你从主仓库目录、子目录或任意 `git worktree` 中调用 `hgerrit` 时，工具会通过 `--git-common-dir` 结合 `filepath.EvalSymlinks` 定位到同一份 `.git/hgerrit/` 目录，确保所有目录操作的是同一个状态库。
 
-## Git 底层封装与无损快照
+### 用户级常驻配置与 Socket 路径
 
-`internal/gitx` 通过 `os/exec` 调用宿主机 `git`（启动时校验版本 `>= 2.20`），所有命令统一注入 `LC_ALL=C`、`GIT_PAGER=cat`、`GIT_TERMINAL_PROMPT=0` 并携带 `-c core.quotepath=false -c diff.external=`，消除本地别名或自定义分页器对机读输出的干扰。
+用户级 Daemon 的元数据和连接文件按以下规则解析：
 
-每次采集 Patchset 快照时，引擎执行以下无损流程：
+- **配置目录**：依次读取 `HGERRIT_CONFIG_DIR`、`$XDG_CONFIG_HOME/hgerrit`，未设置时默认使用 `~/.config/hgerrit/`，目录权限为 `0700`。内部保存已访问仓库清单 `repos.json`（权限 `0600`）与 Web 鉴权密钥 `ui.token`（权限 `0600`）。
+- **UDS Socket 路径**：依次读取命令行 `--socket`、环境变量 `HGERRIT_SOCKET`；在 macOS 上默认使用 `~/Library/Caches/hgerrit/daemon.sock`；在 Linux 上优先使用 `$XDG_RUNTIME_DIR/hgerrit.sock`，若未设置则使用 `/tmp/hgerrit-<uid>/daemon.sock`（所在目录权限为 `0700`，Socket 文件权限为 `0600`）。
 
-1. 将基线提交写入 `refs/hgerrit/<change-id>/base`，避免在 `refs/heads/*` 下产生额外分支。
-2. 复制宿主真实 `.git/index` 到临时索引文件，通过 `GIT_INDEX_FILE` 环境变量运行 `git add -A` 与 `git write-tree`，完整保留 `.gitignore` 规则。
-3. 使用 `git commit-tree` 生成指向基线的快照提交，并更新 `refs/hgerrit/<change-id>/ps<N>`。
+## 用户级 Daemon 与多仓库调度
 
-这一机制把工作区与暂存区拍照放进临时索引文件里完成，宿主的 `.git/index` 与 `git status` 输出保持原封不动。
+默认情况下，CLI 与 MCP 命令作为轻量客户端通过 Unix Domain Socket 连接用户级常驻 Daemon：
 
-### 只读 Worktree 与差异过滤
+```text
+CLI / MCP 客户端 ──(UDS 换行分隔 JSON 帧)──► hgerrit daemon
+                                              ├── Pool（按 gitCommonDir 索引的 RepoEngine 池）
+                                              ├── GlobalHub（跨仓库内存事件订阅中心）
+                                              └── Persistent Web UI（仅限回环地址 127.0.0.1:18080）
+```
 
-- **并发隔离**：`EnsureWorktree` 在 `.git/hgerrit/worktrees/<change-id>/ps<N>` 检出 detached worktree，并将普通文件权限收紧为只读（清除写位），防止并发审校时意外修改文件。清理时 `RemoveWorktree` 先递归恢复写权限，再执行 `git worktree remove --force`。
-- **噪音过滤与 Interdiff**：`DiffStat`、`FileDiff` 与 `FullDiff` 均附带 `--no-ext-diff` 及配置项 `diff_exclude` 对应的 `:(exclude)` 路径匹配规则。增量复审时对比 `ps(N-1)` 与 `psN` 得到 Interdiff。
-- **生命周期清理**：`CloseChange` 删除对应 Change 的全部 Worktree 与 `refs/hgerrit/<change-id>/*` 引用；`GC` 扫描并清理已关闭或失去关联的孤儿 Worktree。
+1. **仓库识别与懒加载池**：Daemon 收到请求时，优先依据客户端传来的 `cwd` 和 `--repo` 计算绝对路径，再通过 `git rev-parse --git-common-dir` 与符号链接解析得到规范路径，并生成短哈希 `repo_id`。首次访问某仓库时，`Pool` 才打开对应的 SQLite 数据库与配置；后续调用直接复用内存中的 `RepoEngine`。
+2. **并发引用计数与单写者串行**：每次请求或 Web 查询访问 `RepoEngine` 前，先通过 `Acquire` 递增活跃操作计数并更新最后使用时间，操作结束后通过 `Release` 释放。针对同一仓库的状态变更操作由 `writeMu` 互斥锁串行执行，只读查询与 `wait_for_triage` 长轮询则可以并发处理。
+3. **空闲回收与路径列表维护**：后台定期扫描已挂载仓库，仅当仓库同时满足“当前没有正在执行的读写操作”、“没有处于 `RUNNING` 状态的子进程”以及“没有活跃 SSE 订阅者”且空闲时间超过 `--idle-timeout`（默认 `10m`）时，才关闭数据库连接并从内存中卸载。同时，Daemon 会在启动或聚合查询时自动清理磁盘上已经删除的仓库记录；如果多个仓库的目录末段名称相同，前端和列表会自动补上一级父目录名称加以区分。
+4. **有序启动与安全边界**：Daemon 启动时严格按照“绑定并独占 UDS Socket -> 启动 HTTP 服务并写入 `ui.token` -> 开始接受 UDS 连接”的顺序初始化，避免重复启动的 Daemon 覆盖运行中服务的 `ui.token`，也防止客户端在 Web 端口和 Token 未就绪前误判服务可用。UDS 读取单条请求限制在 `16 MB` 以内；`logs` 查询会校验 `change_id` 与 `log_actor` 路径段安全并限制单次返回最多 `12 MB`；关闭服务时等待 UDS 接收循环退出后再等待所有活跃连接完成，避免并发回收问题。
+
+## Git 无损快照与只读 Worktree
+
+`internal/gitx` 通过调用宿主机 `git` 命令完成版本管理（启动时校验版本 `>= 2.20`）。为避免本地 Git 配置干扰机读输出，所有子进程都会注入 `LC_ALL=C`、`GIT_PAGER=cat` 与 `GIT_TERMINAL_PROMPT=0`，并附带 `-c core.quotepath=false -c diff.external=`。
+
+每次通过 `upload_patchset` 采集 Patchset 快照时，引擎按以下步骤执行，不会修改你工作区或暂存区的状态：
+
+1. 将基线提交记录到自定义引用 `refs/hgerrit/<change-id>/base`，不在 `refs/heads/*` 下创建额外分支。
+2. 复制当前真实的 `.git/index` 到临时索引文件，并在 `GIT_INDEX_FILE` 环境变量指向该临时文件的情况下运行 `git add -A` 与 `git write-tree`，完整遵守 `.gitignore` 规则。
+3. 使用 `git commit-tree` 生成指向基线的快照提交，并更新 `refs/hgerrit/<change-id>/ps<N>`。整个过程保持宿主机真实 `.git/index` 与 `git status` 原封不动。
+
+此外，工作树和差异计算具备以下保障：
+
+- **只读工作树隔离**：`EnsureWorktree` 在 `.git/hgerrit/worktrees/<change-id>/ps<N>` 检出对应版本的 detached worktree，并移除文件写权限（`0444`），避免多个 Reviewer 并发查看代码时意外修改工作区。删除时 `RemoveWorktree` 会先恢复目录与文件写权限，再执行 `git worktree remove --force`。
+- **噪音过滤与 Interdiff**：计算统计信息与差异时统一附带 `--no-ext-diff`，并将配置中的 `diff_exclude` 转换为 `:(exclude)` 路径过滤规则。新一轮复审时，引擎直接对比 `ps(N-1)` 与 `psN` 生成增量 Interdiff。
+- **引用与目录清理**：`close_change` 会删除对应 Change 的全部 Worktree 与 `refs/hgerrit/<change-id>/*` 引用；`gc` 命令会扫描并清理已经关闭或失去关联的残留 Worktree 目录。
 
 ## SQLite 状态持久化
 
-`internal/store` 使用 `modernc.org/sqlite` 将全部状态保存在 `<git-common-dir>/hgerrit/state.db`，连接初始化强制开启并校验以下参数：
+`internal/store` 使用纯 Go 的 `modernc.org/sqlite` 驱动将状态保存在 `<git-common-dir>/hgerrit/state.db`，并在初始化连接时开启并校验三项参数：
 
 - `PRAGMA journal_mode = WAL`
 - `PRAGMA busy_timeout = 5000`
 - `PRAGMA foreign_keys = ON`
 
-所有写操作通过 `WithImmediateTx` 持有独立 `*sql.Conn` 显式执行 `BEGIN IMMEDIATE`，使写锁在事务起始阶段立即排队获取，防止多个审校进程并发写入时出现升级死锁。
+所有写操作都通过 `WithImmediateTx` 显式开启 `BEGIN IMMEDIATE` 事务，让写锁在事务开头排队获取，从而防止多个进程并发写入时出现锁升级冲突。数据库共包含 8 张核心数据表：`changes`、`patchsets`、`threads`、`thread_replies`、`votes`、`todo_fixes`、`reviewer_runs` 与 `audit_logs`。
 
-核心数据表分为 8 张：`changes`、`patchsets`、`threads`、`thread_replies`、`votes`、`todo_fixes`、`reviewer_runs`、`audit_logs`，通过外键与唯一约束保证状态一致性。
+## 核心状态机与评审机制
 
-## 核心状态机与视图隔离
-
-`internal/core` 围绕 Patchset 快照维护 8 个主状态，确保校验未通过的改动在本地立即回流，不向审校模型派发任务：
+`internal/core` 围绕 Patchset 维护 8 个状态（`INIT`、`VERIFYING`、`EXECUTOR_FIXING`、`IN_REVIEW`、`CODE_ORCHESTRATOR_TRIAGE`、`LGTM`、`NEEDS_HUMAN` 与 `CLOSED`）。当构建或测试脚本未通过时，改动会直接退回给 Executor 修复，不会浪费 Reviewer 的评审调用：
 
 ```text
 INIT ──► VERIFYING ──(失败: Verified -1)──► EXECUTOR_FIXING
              │                                     ▲
-       (通过: Verified +1)                         │ (有 ACCEPT / 人工 -1)
+       (通过: Verified +1)                         │ (存在 ACCEPT 项或人工 -1)
              ▼                                     │
          IN_REVIEW ──(达到 Quorum)──► CODE_ORCHESTRATOR_TRIAGE
                                             │
@@ -89,32 +115,18 @@ INIT ──► VERIFYING ──(失败: Verified -1)──► EXECUTOR_FIXING
                            LGTM                       NEEDS_HUMAN
 ```
 
-- **幂等重传**：在 `VERIFYING` 或 `IN_REVIEW` 状态下再次调用 `upload_patchset`，若工作区 Tree SHA 未变，直接返回既有结果，避免重复拉起审校子进程。
-- **Executor 视野隔离**：`GetTodoFix` 仅返回经 Orchestrator 裁决或 `Verified` 生成的 `todo_fixes` 清单，屏蔽 Reviewer 原始行级评论。
-- **漏投票保护**：`driver: "exec"` 子进程即使以退出码 `0` 结束，若未落库对应的 `Code-Review` 投票，运行状态依然标记为 `FAILED`。
-- **Reviewer 视野与举证**：`GetInbox` 根据 `reviewer_mutual_visibility` 决定同轮评论是否互看；Reviewer 回复 `DISPUTED` 状态线程时必须附带可复现失败输入反例（`counterexample`）。
-- **Quorum 与防掉队**：有效投票数达到 `quorum` 或全部未跳过审校者均已投票时，状态自动流转至 `CODE_ORCHESTRATOR_TRIAGE`；`SkipReviewer` 可踢出卡死节点重新触发判定。
-- **Triage 防死循环护栏**：Orchestrator 裁决 `DISPUTE` 时必须附带 `evidence`；存在 2 名及以上审校者打出 `-2` 时系统禁止标记 `WONTFIX`；超过 `max_rounds` 仍未收敛自动切入 `NEEDS_HUMAN`。
-- **Human-Override 终极仲裁**：人工 `+1` 强制放行并写入审计日志推进至 `LGTM`，`-1` 强制打回并将 `description` 作为 `P0` 任务写入 `todo_fixes`。`ExportMarkdown`、`CloseChange` 与 `GC` 负责汇总导出和资源回收。
+核心规则如下：
 
-## V1 边界与已知局限
+- **幂等重传**：当 Change 处于 `VERIFYING` 或 `IN_REVIEW` 状态时再次调用 `upload_patchset`，如果工作区的 Tree SHA 与最新 Patchset 一致，引擎会直接返回已有记录，不重复运行检查或触发新一轮评审。
+- **Executor 信息隔离**：`get_todo_fix` 只会返回经过 Orchestrator 梳理后的待修复清单或 `Verified` 失败摘要，不向 Executor 暴露 Reviewer 的原始行级评论与投票细节，确保修复聚焦在确认要改的问题上。
+- **投票完整性校验**：对于 `driver: "exec"` 启动的外部 Reviewer 进程，即使进程以退出码 `0` 结束，如果没有向当前 Patchset 提交 `Code-Review` 投票，运行状态仍然记录为 `FAILED`。
+- **Reviewer 可见性与反驳举证**：`get_inbox` 会根据配置项 `reviewer_mutual_visibility` 决定同轮 Reviewer 能否互相看到历史评审内容；当 Orchestrator 把某条 Thread 标为 `DISPUTED` 后，Reviewer 如果想坚持意见，回复时必须提供可复现失败场景的反例参数 `counterexample`。
+- **Quorum 与跳过机制**：当有效 `Code-Review` 投票数达到配置的 `quorum`，或所有未被跳过的 Reviewer 都已完成投票时，Change 自动推进到 `CODE_ORCHESTRATOR_TRIAGE`。如果某个节点长时间卡住，人工可以通过 `reviewer-skip` 跳过该节点并重新触发推进判断。
+- **裁决保护与人工接管**：Orchestrator 将某条 Thread 裁决为 `DISPUTE` 时必须提供具体证据 `evidence`；当同一 Patchset 中有至少 2 位 Reviewer 给出 `-2` 投票时，系统禁止把任何 Open Thread 直接标为 `WONTFIX`；如果总轮次超过 `max_rounds` 仍存在需要修改的问题，状态自动转为 `NEEDS_HUMAN` 等待人类介入。
+- **人类最终决定**：在 Web 界面或授权交互终端执行 `human-override` 时，人工 `+1` 会立即写入审计日志并将 Change 推进为 `LGTM`，人工 `-1` 会把必填说明 `description` 作为 `P0` 任务写入 `todo_fixes`，并将状态退回至 `EXECUTOR_FIXING`。
 
-1. **单仓库本地生命周期**：审校历史、日志与自定义 Git Refs 全部绑定在本地 `.git/hgerrit/` 目录内，V1 不提供跨机器同步或远端 Gerrit 服务端协议兼容。
-2. **宿主机依赖前提**：运行机器需要安装 `git >= 2.20`；若配置了 `driver: "exec"` 外部审校器，对应的 CLI 工具需已在 `PATH` 中就绪。
-3. **视图范围限制**：Web 界面聚焦于 Patchset 差异审校、实时日志折叠与 `Human-Override` 仲裁，不包含全仓库文件树浏览或全局代码搜索。
+## 边界与限制
 
-## V1.2 增量架构：单二进制双模式与用户级 Daemon
-
-V1.2 在保持各仓库 `.git/hgerrit/state.db` 隔离与 `internal/core` 状态机逻辑不变的前提下，引入用户级常驻 Daemon 接管子进程调度、事件广播与多仓库聚合界面：
-
-```text
-CLI / MCP Thin Client ──(UDS: $XDG_RUNTIME_DIR/hgerrit.sock)──► hgerrit daemon
-                                                                  ├── Pool (map[gitCommonDir]*RepoEngine)
-                                                                  ├── Global Hub (跨仓库内存 Pub/Sub)
-                                                                  └── Persistent Web UI (127.0.0.1:18080)
-```
-
-- **仓库路由归一化**：客户端每次请求携带 `cwd`（或 `--repo`），Daemon 通过 `git rev-parse --git-common-dir` 结合 `EvalSymlinks` 规范化定位主仓库公共目录，生成短哈希 `repo_id`，确保主仓库、子目录与只读 Worktree 命中同一份 `RepoEngine`。
-- **`RepoEngine` 懒加载池与单写者**：首次访问仓库时挂载配置与 SQLite 连接；变更类 Action 通过仓库级互斥锁 `writeMu` 串行落盘，只读查询与 `wait_for_triage` 并发执行；当仓库无 `RUNNING` 子进程且无活跃订阅超过 10 分钟，自动关闭数据库连接并回收句柄。
-- **近期仓库清单与重名消歧**：已访问仓库路径记录在 `~/.config/hgerrit/repos.json`（权限 `0600`），Daemon 启动或聚合查询时自动剔除磁盘上已删除的仓库路径；若多个仓库目录末段重名，自动补齐一级父目录区分展示。
-- **UDS 流式协议**：客户端与 Daemon 通过换行分隔 JSON 帧通信（`progress`、`result`、`error`），Socket 权限收紧为 `0600`；`wait_for_triage` 挂起期间直接监听 `RepoEngine` 内存事件并流式推送进度帧，达标时毫秒级唤醒返回。
+- 所有状态记录、执行日志与自定义 Git 引用都保存在本地 `.git/hgerrit/` 目录下，不包含跨主机同步或远端 Gerrit 协议对接功能。
+- 运行机器必须已安装 `git >= 2.20`；如果你在配置中启用了 `driver: "exec"` 外部命令，需要确保对应的可执行程序已在当前 `PATH` 中就绪。
+- 本地 Web 界面专注于展示 Patchset 差异、实时运行日志、Thread 讨论与 `Human-Override` 决定操作，不提供完整仓库文件树浏览或全局代码搜索功能。
