@@ -1,16 +1,18 @@
-# 配置说明与子进程日志
+# Configuration and subprocess logs
 
-执行 `hgerrit` 时，配置加载器会按照固定顺序查找配置文件：先检查仓库私有的 `.git/hgerrit/config.yaml`，再检查项目根目录的 `.hgerrit.yaml`，最后回退到内置默认值。你可以把团队通用的规则提交到根目录的 `.hgerrit.yaml`，把个人偏好的 Reviewer 模型写进不会被 Git 追踪的 `.git/hgerrit/config.yaml`。
+English | [简体中文](zh-CN/configuration.md)
 
-## 加载优先级
+When `hgerrit` runs, the configuration loader looks up files in a fixed order: first checking the repository-private `.git/hgerrit/config.yaml`, then `.hgerrit.yaml` at the repository root, and finally falling back to built-in defaults. You can commit shared team rules in `.hgerrit.yaml` while keeping personal reviewer model preferences in the Git-untracked `.git/hgerrit/config.yaml`.
 
-配置查找按以下顺序命中即止，命中高优先级文件后，系统直接使用该文件的配置，不会与低优先级文件做字段合并：
+## Precedence rules
 
-1. `<git-common-dir>/hgerrit/config.yaml`（仓库私有配置，适合个人调整模型或在不同 Worktree 间共享）。
-2. `<repo-root>/.hgerrit.yaml`（可提交至版本库的团队共享基线配置）。
-3. 内置默认值（`quorum: 2`、`max_rounds: 3`、`reviewer_mutual_visibility: false`）。
+Lookup stops at the first file found and uses that file directly without merging fields from lower-priority files:
 
-## 完整配置示例
+1. `<git-common-dir>/hgerrit/config.yaml` (repository-private configuration, suitable for personal model overrides or sharing across linked worktrees).
+2. `<repo-root>/.hgerrit.yaml` (team baseline configuration committed to version control).
+3. Built-in defaults (`quorum: 2`, `max_rounds: 3`, `reviewer_mutual_visibility: false`).
+
+## Complete configuration example
 
 ```yaml
 quorum: 2
@@ -26,7 +28,7 @@ verified:
   - "golangci-lint run"
 
 reviewers:
-  # 外部进程方式：使用全局或模板注入的 Daemon HTTP MCP 地址提交意见与投票
+  # External process: submits comments and votes via Daemon HTTP MCP
   - actor: "pi"
     driver: "exec"
     timeout_sec: 600
@@ -42,7 +44,7 @@ reviewers:
       - "-p"
       - "Review change {{.ChangeID}} patchset {{.Patchset}}. Working directory is {{.Worktree}}; pass cwd='{{.Worktree}}' to hgerrit MCP tools (get_inbox, get_file_diff, add_thread, vote)."
 
-  # 当前 Harness 协同方式：upload_patchset 返回待派发列表，由当前调度器启动 Sub-agent
+  # Harness subagent: upload_patchset returns pending_subagents for the current orchestrator to dispatch
   - actor: "neon"
     driver: "subagent"
 
@@ -51,46 +53,46 @@ hooks:
   on_needs_human: ["hgerrit", "ui", "--change", "{{.ChangeID}}"]
 ```
 
-使用上述 `pi` 命令行配置时，你可以把 Daemon 提供的 Streamable HTTP MCP 地址预先添加到 `pi` 的全局配置（`~/.pi/agent/mcp.json`）中，配置中的 `actor` 需要与 URL 末尾的 `<actor>` 保持一致：
+With the `pi` configuration above, register the daemon's Streamable HTTP MCP URL once in `pi`'s global config (`~/.pi/agent/mcp.json`), matching the `actor` name to the `<actor>` path segment:
 
 ```bash
 pi mcp add hgerrit --url http://127.0.0.1:18080/mcp/reviewer/pi --exposure direct
 ```
 
-## 字段说明与校验规则
+## Fields and validation rules
 
-| 字段 | 类型 | 默认值 | 说明 |
+| Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `quorum` | `int` | `2` | 推进至 `CODE_ORCHESTRATOR_TRIAGE` 所需的最小有效投票数，必须 `>= 1` |
-| `max_rounds` | `int` | `3` | 单次 Change 允许评审的最大轮次，必须 `>= 1` |
-| `reviewer_mutual_visibility` | `bool` | `false` | 控制同轮评审期间，Reviewer 能否看到其他 Reviewer 已提交的评论 |
-| `diff_exclude` | `[]string` | `[]` | 传给 Git Diff 的 `:(exclude)` 路径过滤规则列表 |
-| `verified` | `[]string` | `[]` | 每次上传 Patchset 时按顺序执行的本地校验命令 |
-| `reviewers[].actor` | `string` | 必填 | Reviewer 的唯一名称，同一配置内不允许重复；仅允许 `A-Z`、`a-z`、`0-9`、`.`、`_`、`-` 且禁止 `..`，以便与 `/mcp/reviewer/<actor>` 和日志文件名对应 |
-| `reviewers[].driver` | `string` | 必填 | 支持 `exec`（启动外部 CLI 进程）和 `subagent`（由当前 Harness 调度） |
-| `reviewers[].cmd` | `[]string` | `[]` | 当 `driver` 为 `exec` 时必填，支持 Go 模板占位符 |
-| `reviewers[].timeout_sec` | `int` | `300` | 外部 `exec` 进程超时时间（秒），填写 `0` 时自动使用默认值 `300` |
-| `hooks.on_triage_ready` | `[]string` | `[]` | 状态进入 `CODE_ORCHESTRATOR_TRIAGE` 后异步触发的外部命令 |
-| `hooks.on_needs_human` | `[]string` | `[]` | 状态进入 `NEEDS_HUMAN` 后异步触发的外部命令 |
+| `quorum` | `int` | `2` | Minimum valid votes required to advance to `CODE_ORCHESTRATOR_TRIAGE` (must be `>= 1`) |
+| `max_rounds` | `int` | `3` | Maximum review rounds allowed for a change (must be `>= 1`) |
+| `reviewer_mutual_visibility` | `bool` | `false` | Controls whether reviewers can see comments submitted by other reviewers in the same round |
+| `diff_exclude` | `[]string` | `[]` | Path exclusion patterns passed to `git diff` as `:(exclude)` filters |
+| `verified` | `[]string` | `[]` | Local verification commands run sequentially on every `upload_patchset` |
+| `reviewers[].actor` | `string` | Required | Unique reviewer identifier; allows only `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-` without `..`, matching `/mcp/reviewer/<actor>` and log filenames |
+| `reviewers[].driver` | `string` | Required | `exec` (spawns an external CLI process) or `subagent` (dispatched by the current harness) |
+| `reviewers[].cmd` | `[]string` | `[]` | Required when `driver` is `exec`; supports Go template placeholders |
+| `reviewers[].timeout_sec` | `int` | `300` | Timeout in seconds for `exec` subprocesses (`0` resolves to `300`) |
+| `hooks.on_triage_ready` | `[]string` | `[]` | External command launched asynchronously when entering `CODE_ORCHESTRATOR_TRIAGE` |
+| `hooks.on_needs_human` | `[]string` | `[]` | External command launched asynchronously when entering `NEEDS_HUMAN` |
 
-## 模板变量
+## Template variables
 
-`reviewers[].cmd` 与 `hooks.*` 命令数组支持以下五个 Go `text/template` 占位符变量：
+Both `reviewers[].cmd` and `hooks.*` command arrays support five Go `text/template` placeholders:
 
-- `{{.Worktree}}`：当前 Patchset 只读 Worktree 的绝对路径。
-- `{{.ChangeID}}`：当前 Change ID。
-- `{{.Patchset}}`：当前 Patchset 编号（整数）。
-- `{{.Actor}}`：当前 Reviewer 的 `actor` 名称。
-- `{{.MCPURL}}`：由 Daemon 自动渲染的当前 Reviewer 专属 Streamable HTTP MCP 地址（例如 `http://127.0.0.1:18080/mcp/reviewer/<actor>`）。
+- `{{.Worktree}}`: Absolute path to the current patchset's read-only worktree.
+- `{{.ChangeID}}`: Current change ID.
+- `{{.Patchset}}`: Current patchset number (integer).
+- `{{.Actor}}`: Current reviewer's `actor` name.
+- `{{.MCPURL}}`: Streamable HTTP MCP URL rendered by the daemon for this reviewer (for example, `http://127.0.0.1:18080/mcp/reviewer/<actor>`).
 
-## 子进程环境变量与日志保存
+## Subprocess environment and log capture
 
-当 `internal/runner` 运行 `verified` 命令或 `driver: "exec"` 外部 Reviewer 进程时，会统一做以下运行环境准备：
+When `internal/runner` runs `verified` commands or `driver: "exec"` reviewer processes, it applies the following environment and logging setup:
 
-- **环境变量注入**：自动附加 `NO_COLOR=1`、`TERM=dumb` 与 `HGERRIT_AGENT=1`，抑制彩色控制符和交互式进度条干扰日志，同时确保子进程触发 `HumanOnly` 命令时能被本地终端检查拦截。
-- **双路日志采集**：命令的标准输出与标准错误会被合并，实时写入 `<git-common-dir>/hgerrit/logs/<change-id>/ps<N>/<actor>.log`，同时以 `100 ms` 为窗口批量推送到内存 SSE 频道供前端展示（`driver: "subagent"` 类型的运行过程不在外部进程中执行，页面默认隐藏该类型的空白执行日志卡片）。
+- **Environment injection**: Appends `NO_COLOR=1`, `TERM=dumb`, and `HGERRIT_AGENT=1` to suppress ANSI control codes and interactive progress bars while blocking spawned agents from invoking `HumanOnly` CLI commands.
+- **Dual-sink logging**: Merged stdout and stderr streams write in real time to `<git-common-dir>/hgerrit/logs/<change-id>/ps<N>/<actor>.log` and flush in `100 ms` batches to the in-memory SSE hub (`driver: "subagent"` runs execute outside subprocesses, so empty subprocess log cards for `subagent` actors stay hidden in the Web UI).
 
-## 边界与限制
+## Boundaries and limitations
 
-- 当配置文件完全不存在时，程序不会报错，会自动回退至内置默认值；一旦配置文件存在但 YAML 语法错误或字段校验失败，命令会立即中止并提示详细错误位置。
-- 命令数组中的模板开启了 `missingkey=error` 检查，使用未定义的占位符（例如 `{{.Unknown}}`）会直接报错退出，防止拼装出错误的外部命令。
+- When no configuration file exists, `hgerrit` silently falls back to built-in defaults. If a config file exists with invalid YAML or failed field validation, commands abort immediately with details.
+- Command templates use `missingkey=error`, causing undefined placeholders (such as `{{.Unknown}}`) to fail immediately rather than spawning malformed commands.

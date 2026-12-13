@@ -1,26 +1,28 @@
-# `hgerrit`（Headless Gerrit）
+# `hgerrit` (Headless Gerrit)
 
-`hgerrit` 是一个直接在本地 Git 仓库 `.git/hgerrit/` 目录内运行的代码评审引擎。它以单一二进制文件交付，由用户级常驻 Daemon 统一负责本地多个仓库的任务调度、Streamable HTTP MCP 接口以及多仓库聚合 Web 界面。日常使用时，CLI 命令会自动连接并按需启动后台 Daemon；如果 Reviewers 在给定轮次内无法达成一致，或者出现多个 `-2` 否决意见，你可以打开本地 Web 界面查看代码差异并做出最终决定。
+English | [简体中文](README.zh-CN.md)
 
-## 构建与测试
+`hgerrit` is a code review engine that runs directly inside a local Git repository's `.git/hgerrit/` directory. Distributed as a single binary, it uses a persistent user-level daemon to manage multi-repository scheduling, Streamable HTTP MCP endpoints, and an aggregated Web UI. In daily use, CLI commands connect to and automatically start the background daemon as needed. If reviewers cannot reach agreement within the configured rounds or cast multiple `-2` vetoes, you can open the local Web UI to inspect the code diff and make the final decision.
 
-在项目根目录执行以下命令编译二进制文件并运行竞态检测测试：
+## Build and test
+
+Run the following commands from the repository root to compile the binary and run tests with the race detector enabled:
 
 ```bash
 go build -o hgerrit ./cmd/hgerrit
 go test -race ./...
 ```
 
-## 快速上手
+## Quick start
 
-1. 启动用户级常驻 Daemon（直接运行任意 CLI 命令时也会自动启动；传入 `--foreground` 可在前台持续输出日志）：
+1. Start the user-level persistent daemon (running any CLI command also starts it automatically; pass `--foreground` to stream logs in the foreground):
 
 ```bash
 hgerrit daemon
 hgerrit daemon status
 ```
 
-2. 在仓库根目录创建 `.hgerrit.yaml`（如果只希望当前仓库生效且不提交到 Git，可以把配置放在 `.git/hgerrit/config.yaml`）：
+2. Create `.hgerrit.yaml` at the repository root (if you only want settings to apply locally without committing to Git, place the configuration at `.git/hgerrit/config.yaml` instead):
 
 ```yaml
 quorum: 2
@@ -49,35 +51,36 @@ reviewers:
     driver: "subagent"
 ```
 
-3. 使用 CLI 创建 Change 并上传 Patchset（通过 Unix Domain Socket 由 Daemon 执行）：
+3. Use the CLI to create a change and upload a patchset (executed by the daemon over a Unix Domain Socket):
 
 ```bash
 hgerrit --role orchestrator create-change --title "Add feature X" --json
 hgerrit --role executor upload-patchset --change-id chg-xxxx --json
 ```
 
-4. 把 Daemon 内置的 Streamable HTTP MCP 接入 Agent（在 URL 路径中指定身份 `/mcp/{role}/{actor}`，调用工具时传入 `cwd` 即可定位仓库）：
+4. Connect your agent to the daemon's built-in Streamable HTTP MCP server (specify the identity in `/mcp/{role}/{actor}`, and pass `cwd` on tool calls to select the target repository):
 
 ```bash
 pi mcp add hgerrit --url http://127.0.0.1:18080/mcp/reviewer/pi --exposure direct
 ```
 
-5. 查看子进程执行日志或打开本地 Web 界面：
+5. Inspect subprocess execution logs or open the local Web UI:
 
 ```bash
 hgerrit logs chg-xxxx verified
 hgerrit ui
 ```
 
-## 文档目录
+## Documentation
 
-- [系统架构设计](docs/architecture.md)
-- [配置说明与子进程日志](docs/configuration.md)
-- [CLI 与 MCP 使用规范](docs/cli-and-mcp.md)
-- [本地 Web 界面与鉴权规范](docs/web-ui.md)
+- [System architecture](docs/architecture.md)
+- [Configuration and subprocess logs](docs/configuration.md)
+- [CLI and MCP guide](docs/cli-and-mcp.md)
+- [Local Web UI and authentication](docs/web-ui.md)
+- [Agent Skill guide](skills/hgerrit/SKILL.md)
 
-## 边界与限制
+## Boundaries and limitations
 
-- 全部评审状态、日志与自定义引用都保存在本地仓库 `.git/hgerrit/` 目录内，不提供跨机器同步或远端 Gerrit 服务端协议适配。
-- Daemon 提供的 HTTP 服务仅允许绑定本地回环地址（`127.0.0.1`、`::1` 或 `localhost`）。其中 UDS Socket（`0600`）保护本地 CLI 通道，`ui.token`（`0600`）保护 Web 界面中的写入操作（`override` 与 `reviewer-skip`）；`/api/*` 只读接口不校验 `ui.token`，并通过检验回环 `Host`（仅接受 `127.0.0.1`、`localhost` 或 `[::1]`）以及 `Origin` 与当前访问地址同源（协议与主机端口一致）来拦截跨站与 DNS 重绑定读取；`/mcp/{role}/{actor}` 同样不校验 `ui.token`，但严格拒绝携带 `Origin`、非回环 `Host` 以及非 `application/json` 媒体类型的 `POST` 请求。因此本工具仅适合在单人可信开发机上运行，不提供多本地 UNIX 用户之间的隔离。
-- 宿主机需要预先安装 `git >= 2.20`。
+- All review state, logs, and custom references stay inside the local repository's `.git/hgerrit/` directory. `hgerrit` does not provide cross-machine synchronization or remote Gerrit server protocol support.
+- The daemon's HTTP server only binds to loopback addresses (`127.0.0.1`, `::1`, or `localhost`). The UDS socket (`0600`) protects the local CLI channel, and `ui.token` (`0600`) protects Web UI write operations (`override` and `reviewer-skip`). The `/api/*` read endpoints do not check `ui.token`, and validate a loopback `Host` (`127.0.0.1`, `localhost`, or `[::1]` only) plus an empty or exact same-origin `Origin` (matching scheme, host, and port) to block cross-origin reads and DNS rebinding. The `/mcp/{role}/{actor}` endpoints also omit `ui.token`, while strictly rejecting any `Origin` header, non-loopback `Host`, or non-`application/json` `POST` request. Run this tool only on a trusted single-user development machine; it does not isolate access across multiple local UNIX users.
+- The host machine requires `git >= 2.20`.
