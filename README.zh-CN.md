@@ -71,6 +71,10 @@ hgerrit logs chg-xxxx verified
 hgerrit ui
 ```
 
+## 截图
+
+![Screenshot on main page](./docs/assets/screenshot_1.png)
+
 ## 文档目录
 
 - [系统架构设计](docs/zh-CN/architecture.md)

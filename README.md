@@ -71,6 +71,10 @@ hgerrit logs chg-xxxx verified
 hgerrit ui
 ```
 
+## Showcase
+
+![Screenshot on main page](./docs/assets/screenshot_1.png)
+
 ## Documentation
 
 - [System architecture](docs/architecture.md)
