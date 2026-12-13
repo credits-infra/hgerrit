@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/endcredits/hgerrit/internal/config"
+	"github.com/endcredits/hgerrit/internal/store"
 )
 
 func TestReviewerMutualVisibilityAndCounterexample(t *testing.T) {
@@ -219,5 +220,22 @@ func TestSubagentVoteMarksReviewerRunDone(t *testing.T) {
 	}
 	if !foundSub3Done {
 		t.Fatalf("expected canceled caller context to still mark sub3 DONE, got %+v", runsAfterCanceled)
+	}
+
+	// FAILED runs must NOT be rewritten to DONE.
+	if _, err := eng.Store.UpsertReviewerRun(ctx, store.ReviewerRun{
+		ChangeID: ch.ID, PSNum: 1, Actor: "failedsub", Driver: config.DriverSubagent, Status: "FAILED", ExitCode: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng.markSubagentRunDone(ctx, ch.ID, 1, "failedsub")
+	runsAfterFail, err := eng.Store.ListReviewerRuns(ctx, ch.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range runsAfterFail {
+		if r.Actor == "failedsub" && r.Status != "FAILED" {
+			t.Fatalf("expected FAILED run not to be overwritten by markSubagentRunDone, got %+v", r)
+		}
 	}
 }

@@ -526,7 +526,7 @@ func (s *Store) MarkSubagentRunDone(ctx context.Context, changeID string, psNum 
 		var startedStr string
 		scanErr := tx.QueryRowContext(ctx,
 			`SELECT started_at FROM reviewer_runs
-			 WHERE change_id = ? AND ps_num = ? AND actor = ? AND driver = 'subagent' AND skipped = 0 AND status <> 'DONE'`,
+			 WHERE change_id = ? AND ps_num = ? AND actor = ? AND driver = 'subagent' AND skipped = 0 AND status = 'PENDING'`,
 			changeID, psNum, actor,
 		).Scan(&startedStr)
 		if errors.Is(scanErr, sql.ErrNoRows) {
@@ -543,7 +543,7 @@ func (s *Store) MarkSubagentRunDone(ctx context.Context, changeID string, psNum 
 		res, execErr := tx.ExecContext(ctx,
 			`UPDATE reviewer_runs
 			 SET status = 'DONE', finished_at = ?, duration_ms = ?
-			 WHERE change_id = ? AND ps_num = ? AND actor = ? AND driver = 'subagent' AND skipped = 0 AND status <> 'DONE'`,
+			 WHERE change_id = ? AND ps_num = ? AND actor = ? AND driver = 'subagent' AND skipped = 0 AND status = 'PENDING'`,
 			finishedStr, durationMs, changeID, psNum, actor,
 		)
 		if execErr != nil {

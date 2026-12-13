@@ -214,11 +214,21 @@ func (e *Engine) Vote(ctx context.Context, actor, changeID string, score int, de
 }
 
 func (e *Engine) markSubagentRunDone(ctx context.Context, changeID string, psNum int, actor string) {
-	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 
 	updated, durationMs, err := e.Store.MarkSubagentRunDone(bgCtx, changeID, psNum, actor, time.Now().UTC())
-	if err != nil || !updated {
+	if err != nil {
+		_, _ = e.Store.AddAuditLog(bgCtx, store.AuditLog{
+			ChangeID: changeID,
+			Actor:    actor,
+			Role:     RoleReviewer,
+			Action:   "mark_subagent_done_error",
+			Detail:   err.Error(),
+		})
+		return
+	}
+	if !updated {
 		return
 	}
 	e.Broker.Publish(runner.Event{
