@@ -600,3 +600,20 @@ func TestDaemonServerFailedBindPreservesExistingToken(t *testing.T) {
 		t.Fatalf("failed bind overwrote existing ui.token: before=%q after=%q", origToken, afterToken)
 	}
 }
+
+func TestDaemonServerRejectsNonLoopbackListenAddr(t *testing.T) {
+	pool := daemon.NewPool(filepath.Join(t.TempDir(), "repos.json"), time.Minute)
+	defer pool.Close()
+
+	tokenPath := filepath.Join(t.TempDir(), "ui.token")
+	for _, bad := range []string{"0.0.0.0:18080", "192.168.1.10:18080", "example.com:18080"} {
+		if _, err := NewDaemonServer(pool, DaemonOptions{ListenAddr: bad, TokenPath: tokenPath}); err == nil {
+			t.Fatalf("expected non-loopback listen addr %q to be rejected", bad)
+		}
+	}
+	for _, okAddr := range []string{"127.0.0.1:0", "[::1]:0", "localhost:0"} {
+		if _, err := NewDaemonServer(pool, DaemonOptions{ListenAddr: okAddr, TokenPath: tokenPath}); err != nil {
+			t.Fatalf("expected loopback listen addr %q to succeed, got %v", okAddr, err)
+		}
+	}
+}

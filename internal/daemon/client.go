@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -68,7 +69,7 @@ func (c *Client) ToolsList(ctx context.Context, role string) ([]map[string]any, 
 
 // ResolveRepoID resolves a repository directory to its daemon RepoID and metadata.
 func (c *Client) ResolveRepoID(ctx context.Context, dir string) (repoID string, repoName string, err error) {
-	raw, err := c.call(ctx, RPCRequest{Op: "resolve_repo", Cwd: dir, Repo: dir}, nil)
+	raw, err := c.call(ctx, RPCRequest{Op: "resolve_repo", Cwd: resolveClientDir(dir)}, nil)
 	if err != nil {
 		return "", "", err
 	}
@@ -93,7 +94,7 @@ func (c *Client) CallAction(ctx context.Context, req RPCRequest, onProgress func
 func (c *Client) GetLogs(ctx context.Context, dir, changeID, logActor string, patchset int) (string, error) {
 	raw, err := c.call(ctx, RPCRequest{
 		Op:       "logs",
-		Cwd:      dir,
+		Cwd:      resolveClientDir(dir),
 		ChangeID: changeID,
 		LogActor: logActor,
 		Patchset: patchset,
@@ -108,6 +109,18 @@ func (c *Client) GetLogs(ctx context.Context, dir, changeID, logActor string, pa
 		return "", err
 	}
 	return resp.Log, nil
+}
+
+func resolveClientDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	if !filepath.IsAbs(dir) {
+		if abs, err := filepath.Abs(dir); err == nil {
+			return abs
+		}
+	}
+	return dir
 }
 
 func (c *Client) call(ctx context.Context, req RPCRequest, onProgress func(float64, float64, string)) (json.RawMessage, error) {

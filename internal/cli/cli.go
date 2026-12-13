@@ -417,9 +417,10 @@ func (a *App) runDaemonForeground(ctx context.Context, jsonMode bool, listenAddr
 		}
 	}
 
-	// Bind UDS before creating/starting Web server so duplicate daemons never overwrite ui.token.
+	// Bind UDS before starting Web server so duplicate daemons never overwrite ui.token,
+	// and defer accepting UDS RPCs until HTTP is bound and ui.token is written.
 	udsSrv := daemon.NewUDSServer(pool, socketPath, statusFn)
-	if err := udsSrv.Start(daemonCtx); err != nil {
+	if err := udsSrv.Listen(); err != nil {
 		_ = pool.Close()
 		return err
 	}
@@ -442,6 +443,15 @@ func (a *App) runDaemonForeground(ctx context.Context, jsonMode bool, listenAddr
 	webMu.Lock()
 	webSrv = ws
 	webMu.Unlock()
+
+	if err := udsSrv.Serve(daemonCtx); err != nil {
+		_ = udsSrv.Shutdown()
+		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = ws.Shutdown(shutdownCtx)
+		cancelShutdown()
+		_ = pool.Close()
+		return err
+	}
 
 	if jsonMode {
 		_ = a.printOutput(statusFn(), true)

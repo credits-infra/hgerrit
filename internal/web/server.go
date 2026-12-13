@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -73,13 +74,17 @@ func NewServer(eng *core.Engine, opts Options) (*Server, error) {
 	return s, nil
 }
 
-// NewDaemonServer constructs a persistent multi-repo Web server and atomically writes ui.token (0600).
+// NewDaemonServer constructs a persistent multi-repo Web server restricted to loopback addresses;
+// ui.token (0600) is written atomically when Start binds the listener.
 func NewDaemonServer(pool *daemon.Pool, opts DaemonOptions) (*Server, error) {
 	if pool == nil {
 		return nil, errors.New("daemon pool is required")
 	}
 	if opts.ListenAddr == "" {
 		opts.ListenAddr = "127.0.0.1:18080"
+	}
+	if err := validateLoopbackListenAddr(opts.ListenAddr); err != nil {
+		return nil, err
 	}
 	if opts.TokenPath == "" {
 		opts.TokenPath = daemon.DefaultTokenPath()
@@ -105,6 +110,21 @@ func NewDaemonServer(pool *daemon.Pool, opts DaemonOptions) (*Server, error) {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s, nil
+}
+
+func validateLoopbackListenAddr(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("invalid listen address %q: %w", addr, err)
+	}
+	if strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	ip := net.ParseIP(host)
+	if ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("daemon web UI must bind to a loopback address (127.0.0.1, ::1, localhost), got %q", addr)
 }
 
 func generateToken() (string, error) {

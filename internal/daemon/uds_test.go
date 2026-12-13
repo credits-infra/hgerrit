@@ -290,3 +290,121 @@ func TestUDSRelativeRepoTrailingBytesAndShutdownCancel(t *testing.T) {
 		t.Fatal("Shutdown blocked waiting for in-flight wait_for_triage")
 	}
 }
+
+func TestClientRelativePathResolveRepoIDLogsAndTraversal(t *testing.T) {
+	parentDir := t.TempDir()
+	repo := initTestGitRepo(t, filepath.Join(parentDir, "relrepo"))
+	cfgYAML := "quorum: 2\nmax_rounds: 3\nverified:\n  - \"echo rel-log-ok\"\n"
+	if err := os.WriteFile(filepath.Join(repo, ".hgerrit.yaml"), []byte(cfgYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sock := tempSockPath(t, "uds-client-rel")
+	pool := NewPool(filepath.Join(t.TempDir(), "repos.json"), time.Minute)
+	defer pool.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srv := NewUDSServer(pool, sock, nil)
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown()
+
+	t.Chdir(parentDir)
+	client := NewClient(sock)
+
+	repoID, repoName, err := client.ResolveRepoID(ctx, "./relrepo")
+	if err != nil {
+		t.Fatalf("ResolveRepoID with relative path failed: %v", err)
+	}
+	if repoID == "" || repoName != "relrepo" {
+		t.Fatalf("unexpected ResolveRepoID result: id=%q name=%q", repoID, repoName)
+	}
+
+	rawCh, err := client.CallAction(ctx, RPCRequest{
+		Cwd:       parentDir,
+		Repo:      "./relrepo",
+		Channel:   actions.ChannelCLI,
+		Role:      core.RoleOrchestrator,
+		Actor:     "orch",
+		Action:    "create_change",
+		Arguments: json.RawMessage(`{"title":"Client Rel Logs"}`),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ch store.Change
+	_ = json.Unmarshal(rawCh, &ch)
+
+	_, err = client.CallAction(ctx, RPCRequest{
+		Cwd:       parentDir,
+		Repo:      "./relrepo",
+		Channel:   actions.ChannelCLI,
+		Role:      core.RoleExecutor,
+		Actor:     "exec",
+		Action:    "upload_patchset",
+		Arguments: json.RawMessage(`{"change_id":"` + ch.ID + `"}`),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	logText, err := client.GetLogs(ctx, "./relrepo", ch.ID, "verified", 0)
+	if err != nil || !strings.Contains(logText, "rel-log-ok") {
+		t.Fatalf("GetLogs with relative path failed: err=%v log=%q", err, logText)
+	}
+
+	if _, err := client.GetLogs(ctx, "./relrepo", "../secret", "verified", 1); err == nil || !strings.Contains(err.Error(), "invalid") {
+		t.Fatalf("expected invalid error for change_id traversal, got %v", err)
+	}
+	if _, err := client.GetLogs(ctx, "./relrepo", ch.ID, "foo/bar", 1); err == nil || !strings.Contains(err.Error(), "invalid") {
+		t.Fatalf("expected invalid error for log_actor traversal, got %v", err)
+	}
+}
+
+func TestUDSListenShutdownWithoutServeAndConcurrentShutdown(t *testing.T) {
+	sock := tempSockPath(t, "uds-listen-only")
+	pool := NewPool(filepath.Join(t.TempDir(), "repos.json"), time.Minute)
+	defer pool.Close()
+
+	srv := NewUDSServer(pool, sock, nil)
+	if err := srv.Listen(); err != nil {
+		t.Fatalf("Listen failed: %v", err)
+	}
+	shutDone := make(chan error, 1)
+	go func() {
+		shutDone <- srv.Shutdown()
+	}()
+	select {
+	case err := <-shutDone:
+		if err != nil {
+			t.Fatalf("Shutdown after Listen-only failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown after Listen-only deadlocked")
+	}
+
+	// Start + concurrent Ping + Shutdown must be race-free.
+	sock2 := tempSockPath(t, "uds-race-shut")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv2 := NewUDSServer(pool, sock2, nil)
+	if err := srv2.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	client := NewClient(sock2)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = client.Ping(ctx)
+		}()
+	}
+	if err := srv2.Shutdown(); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+	wg.Wait()
+}

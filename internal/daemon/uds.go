@@ -10,7 +10,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/endcredits/hgerrit/internal/actions"
@@ -53,7 +55,10 @@ type RPCFrame struct {
 	Error    string          `json:"error,omitempty"`
 }
 
-const maxUDSRequestBytes = 16 << 20
+const (
+	maxUDSRequestBytes = 16 << 20
+	maxUDSLogBytes     = 12 << 20
+)
 
 // UDSServer accepts thin-client requests over a user-level Unix Domain Socket.
 type UDSServer struct {
@@ -63,6 +68,7 @@ type UDSServer struct {
 	listener     net.Listener
 	serverCtx    context.Context
 	serverCancel context.CancelFunc
+	serving      atomic.Bool
 	doneCh       chan struct{}
 	stopOnce     sync.Once
 	wg           sync.WaitGroup
@@ -86,8 +92,12 @@ func (s *UDSServer) SocketPath() string {
 	return s.socketPath
 }
 
-// Start binds the UDS socket with 0600 permissions, cleaning any stale socket first.
-func (s *UDSServer) Start(ctx context.Context) error {
+// Listen binds the UDS socket with 0600 permissions, cleaning any stale socket first.
+// Call Serve to begin accepting connections.
+func (s *UDSServer) Listen() error {
+	if s.listener != nil {
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(s.socketPath), 0o700); err != nil {
 		return fmt.Errorf("create socket dir: %w", err)
 	}
@@ -113,13 +123,23 @@ func (s *UDSServer) Start(ctx context.Context) error {
 		return fmt.Errorf("chmod socket %s: %w", s.socketPath, err)
 	}
 	s.listener = ln
+	return nil
+}
+
+// Serve begins accepting UDS connections on the previously bound listener until ctx is canceled.
+func (s *UDSServer) Serve(ctx context.Context) error {
+	if s.listener == nil {
+		return errors.New("uds listener is not initialized")
+	}
 	s.serverCtx, s.serverCancel = context.WithCancel(ctx)
+	s.serving.Store(true)
 
 	go func() {
 		<-s.serverCtx.Done()
 		_ = s.Shutdown()
 	}()
 
+	ln := s.listener
 	go func() {
 		defer close(s.doneCh)
 		for {
@@ -138,6 +158,14 @@ func (s *UDSServer) Start(ctx context.Context) error {
 	return nil
 }
 
+// Start binds the UDS socket with 0600 permissions and begins accepting connections.
+func (s *UDSServer) Start(ctx context.Context) error {
+	if err := s.Listen(); err != nil {
+		return err
+	}
+	return s.Serve(ctx)
+}
+
 // Done is closed when the UDS accept loop exits.
 func (s *UDSServer) Done() <-chan struct{} {
 	return s.doneCh
@@ -152,6 +180,9 @@ func (s *UDSServer) Shutdown() error {
 		}
 		if s.listener != nil {
 			err = s.listener.Close()
+		}
+		if s.serving.Load() {
+			<-s.doneCh
 		}
 		s.wg.Wait()
 		_ = os.Remove(s.socketPath)
@@ -316,6 +347,14 @@ func (s *UDSServer) dispatch(daemonCtx, connCtx context.Context, conn net.Conn, 
 		sendResult(res)
 
 	case "logs":
+		if err := validateLogSegment(req.ChangeID, "change_id"); err != nil {
+			sendErr(err)
+			return
+		}
+		if err := validateLogSegment(req.LogActor, "log_actor"); err != nil {
+			sendErr(err)
+			return
+		}
 		dir := resolveRequestDir(req)
 		re, release, err := s.pool.GetOrLoadAcquired(daemonCtx, dir)
 		if err != nil {
@@ -336,17 +375,58 @@ func (s *UDSServer) dispatch(daemonCtx, connCtx context.Context, conn net.Conn, 
 			sendErr(fmt.Errorf("change %s has no patchsets", req.ChangeID))
 			return
 		}
+		logsRoot := filepath.Join(re.GitCommonDir, "hgerrit", "logs")
 		logPath := runner.LogPath(re.GitCommonDir, req.ChangeID, ps, req.LogActor)
-		data, err := os.ReadFile(logPath)
+		rel, relErr := filepath.Rel(logsRoot, logPath)
+		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			sendErr(fmt.Errorf("invalid log path"))
+			return
+		}
+		text, err := readBoundedLog(logPath, maxUDSLogBytes)
 		if err != nil {
 			sendErr(fmt.Errorf("read log %s: %w", logPath, err))
 			return
 		}
-		sendResult(map[string]any{"log": string(data)})
+		sendResult(map[string]any{"log": text})
 
 	default:
 		sendErr(fmt.Errorf("unknown daemon op %q", req.Op))
 	}
+}
+
+func validateLogSegment(val, field string) error {
+	if val == "" || val == "." || val == ".." || strings.Contains(val, "..") || strings.ContainsAny(val, `/\`+"\x00") {
+		return fmt.Errorf("invalid %s", field)
+	}
+	return nil
+}
+
+func readBoundedLog(path string, maxBytes int64) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if fi.Size() <= maxBytes {
+		data, err := io.ReadAll(io.LimitReader(f, maxBytes))
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+	}
+	if _, err := f.Seek(-maxBytes, io.SeekEnd); err != nil {
+		return "", err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil {
+		return "", err
+	}
+	return "[truncated to last 12MB]\n" + string(data), nil
 }
 
 func writeFrame(conn net.Conn, mu *sync.Mutex, frame RPCFrame) error {

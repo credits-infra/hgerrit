@@ -407,3 +407,54 @@ func TestCLIMCPServeTrailingFlagsAndStandaloneRepo(t *testing.T) {
 		t.Fatalf("unexpected change title: %+v", ch)
 	}
 }
+
+func TestCLIDaemonForegroundReadinessAfterWebBindAndToken(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("HGERRIT_CONFIG_DIR", cfgDir)
+	sockPath := filepath.Join(cfgDir, "daemon.sock")
+
+	var outBuf, errBuf bytes.Buffer
+	app := NewClientApp("", strings.NewReader(""), &outBuf, &errBuf)
+
+	daemonCtx, cancelDaemon := context.WithCancel(context.Background())
+	defer cancelDaemon()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- app.Run(daemonCtx, []string{"daemon", "--foreground", "--socket", sockPath, "--listen", "127.0.0.1:0"})
+	}()
+
+	client := daemon.NewClient(sockPath)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		pingCtx, cancelPing := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		err := client.Ping(pingCtx)
+		cancelPing()
+		if err == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	info, err := client.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status after first Ping succeeded failed: %v", err)
+	}
+	if info.HTTPAddr == "" || info.HTTPAddr == "127.0.0.1:0" {
+		t.Fatalf("expected resolved bound HTTPAddr immediately upon UDS readiness, got %q", info.HTTPAddr)
+	}
+	tokenBytes, err := os.ReadFile(info.TokenPath)
+	if err != nil || len(strings.TrimSpace(string(tokenBytes))) != 64 {
+		t.Fatalf("expected 64-char ui.token immediately upon UDS readiness, err=%v token=%q", err, string(tokenBytes))
+	}
+
+	cancelDaemon()
+	select {
+	case runErr := <-errCh:
+		if runErr != nil {
+			t.Fatalf("daemon foreground exited with error: %v", runErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("daemon foreground did not exit cleanly after cancel")
+	}
+}
