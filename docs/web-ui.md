@@ -50,5 +50,5 @@
 ## 边界与限制
 
 - Web 服务仅在本地回环网络接口提供访问，不支持作为多人共享的局域网或公网服务端直接部署。
-- 页面写操作鉴权依靠宿主机本地文件权限（`ui.token` 的 `0600` 权限）保护 `override` 与 `reviewer-skip`；展示所需的只读 HTTP 接口以及 `/mcp/{role}/{actor}` 不校验 `ui.token`（MCP 端点通过拒绝 `Origin`、非回环 `Host` 与非 `application/json` 请求防御浏览器跨站攻击），因此不提供同一宿主机上多个 UNIX 用户之间的权限隔离，请在单人可信环境中使用。
+- 页面写操作鉴权依靠宿主机本地文件权限（`ui.token` 的 `0600` 权限）保护 `override` 与 `reviewer-skip`；展示所需的 `/api/*` 只读接口不校验 `ui.token`，并通过校验回环 `Host` 与空或回环 `Origin` 防御 DNS 重绑定与跨站读取；`/mcp/{role}/{actor}` 也不校验 `ui.token`，但会拒绝携带任意 `Origin`、非回环 `Host` 与非 `application/json` 媒体类型的 `POST` 请求。因此本工具不提供同一宿主机上多个 UNIX 用户之间的权限隔离，请在单人可信环境中使用。
 - 当环境变量 `HGERRIT_NO_BROWSER=1` 生效时，`hgerrit ui` 只在终端输出带 Token 的访问地址，不会自动调用宿主机浏览器打开页面。
