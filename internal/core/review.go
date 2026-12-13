@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/endcredits/hgerrit/internal/config"
 	"github.com/endcredits/hgerrit/internal/gitx"
 	"github.com/endcredits/hgerrit/internal/runner"
 	"github.com/endcredits/hgerrit/internal/store"
@@ -207,8 +209,39 @@ func (e *Engine) Vote(ctx context.Context, actor, changeID string, score int, de
 		Patchset: ch.CurrentPS,
 		Data:     map[string]any{"axis": AxisCodeReview, "score": score, "description": description},
 	})
+	e.markSubagentRunDone(ctx, changeID, ch.CurrentPS, actor)
 
 	return e.checkAndAdvanceQuorum(ctx, ch)
+}
+
+func (e *Engine) markSubagentRunDone(ctx context.Context, changeID string, psNum int, actor string) {
+	runs, err := e.Store.ListReviewerRuns(ctx, changeID, psNum)
+	if err != nil {
+		return
+	}
+	for _, r := range runs {
+		if r.Actor != actor || r.Driver != config.DriverSubagent || r.Status == "DONE" || r.Skipped {
+			continue
+		}
+		now := time.Now().UTC()
+		r.Status = "DONE"
+		r.FinishedAt = now.Format(time.RFC3339Nano)
+		if startedAt, parseErr := time.Parse(time.RFC3339Nano, r.StartedAt); parseErr == nil {
+			if dur := now.Sub(startedAt).Milliseconds(); dur >= 0 {
+				r.DurationMs = dur
+			}
+		}
+		if _, err := e.Store.UpsertReviewerRun(ctx, r); err == nil {
+			e.Broker.Publish(runner.Event{
+				ChangeID: changeID,
+				Type:     runner.EventRunStatus,
+				Actor:    actor,
+				Patchset: psNum,
+				Data:     map[string]any{"status": "DONE", "duration_ms": r.DurationMs},
+			})
+		}
+		return
+	}
 }
 
 // SkipReviewer marks targetActor as skipped on the current patchset and re-evaluates quorum.

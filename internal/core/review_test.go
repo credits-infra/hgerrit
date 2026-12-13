@@ -142,3 +142,48 @@ func TestQuorumAndSkipReviewerUnblocking(t *testing.T) {
 		t.Fatalf("expected SkipReviewer to unblock into CODE_ORCHESTRATOR_TRIAGE, got %s err=%v", ch2.State, err)
 	}
 }
+
+func TestSubagentVoteMarksReviewerRunDone(t *testing.T) {
+	cfg := &config.Config{
+		Quorum:    2,
+		MaxRounds: 3,
+		Reviewers: []config.ReviewerConfig{
+			{Actor: "neon", Driver: config.DriverSubagent},
+			{Actor: "hydrogen", Driver: config.DriverSubagent},
+		},
+	}
+	eng, repo := setupTestEngine(t, cfg)
+	ctx := context.Background()
+
+	ch, err := eng.CreateChange(ctx, "orch", "Subagent status test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package main\nfunc main() { println(42) }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.UploadPatchset(ctx, "exec", ch.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := eng.Vote(ctx, "neon", ch.ID, 2, "lgtm"); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := eng.Store.ListReviewerRuns(ctx, ch.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byActor := make(map[string]string, len(runs))
+	for _, r := range runs {
+		byActor[r.Actor] = r.Status
+		if r.Actor == "neon" && r.FinishedAt == "" {
+			t.Fatalf("expected finished_at to be populated for neon, got empty")
+		}
+	}
+	if byActor["neon"] != "DONE" {
+		t.Fatalf("expected neon subagent run status DONE after Vote, got %q", byActor["neon"])
+	}
+	if byActor["hydrogen"] != "PENDING" {
+		t.Fatalf("expected hydrogen subagent run status PENDING before Vote, got %q", byActor["hydrogen"])
+	}
+}
