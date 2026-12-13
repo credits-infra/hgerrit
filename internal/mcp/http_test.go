@@ -1,0 +1,317 @@
+package mcp
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/endcredits/hgerrit/internal/actions"
+	"github.com/endcredits/hgerrit/internal/core"
+	"github.com/endcredits/hgerrit/internal/daemon"
+	"github.com/endcredits/hgerrit/internal/store"
+)
+
+func initHTTPTestRepo(t *testing.T, name string) string {
+	t.Helper()
+	repo := filepath.Join(t.TempDir(), name)
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Tester",
+			"GIT_AUTHOR_EMAIL=tester@example.com",
+			"GIT_COMMITTER_NAME=Tester",
+			"GIT_COMMITTER_EMAIL=tester@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init")
+	runGit("config", "user.name", "Tester")
+	runGit("config", "user.email", "tester@example.com")
+	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\nfunc Hello() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "quorum: 2\nmax_rounds: 3\nverified:\n  - \"echo ok\"\nreviewers:\n  - actor: r1\n    driver: subagent\n  - actor: r2\n    driver: subagent\n"
+	if err := os.WriteFile(filepath.Join(repo, ".hgerrit.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "app.go", ".hgerrit.yaml")
+	runGit("commit", "-m", "init")
+	return repo
+}
+
+func postMCP(t *testing.T, url, accept string, payload any) (*http.Response, []byte) {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST %s failed: %v", url, err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, body
+}
+
+func TestHTTPMCPEndpointValidationAndSessionLifecycle(t *testing.T) {
+	pool := daemon.NewPool(filepath.Join(t.TempDir(), "repos.json"), time.Minute)
+	defer pool.Close()
+
+	srv := httptest.NewServer(NewHTTPHandler(context.Background(), pool))
+	defer srv.Close()
+
+	// 1. Human role rejected with 403; invalid actors rejected with 400; GET rejected with 405.
+	resp, _ := postMCP(t, srv.URL+"/mcp/human/alice", "", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for human role, got %d", resp.StatusCode)
+	}
+	resp, _ = postMCP(t, srv.URL+"/mcp/reviewer/a..b", "", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid actor, got %d", resp.StatusCode)
+	}
+	getResp, err := http.Get(srv.URL + "/mcp/reviewer/pi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	getResp.Body.Close()
+	if getResp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for GET, got %d", getResp.StatusCode)
+	}
+
+	// 2. initialize returns Mcp-Session-Id; notifications/initialized returns 202; DELETE returns 204.
+	initResp, initBody := postMCP(t, srv.URL+"/mcp/reviewer/pi", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "initialize",
+		"params":  map[string]any{"protocolVersion": "2025-03-26"},
+	})
+	if initResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on initialize, got %d (%s)", initResp.StatusCode, string(initBody))
+	}
+	sid := initResp.Header.Get("Mcp-Session-Id")
+	if sid == "" {
+		t.Fatal("expected non-empty Mcp-Session-Id header")
+	}
+
+	notifResp, notifBody := postMCP(t, srv.URL+"/mcp/reviewer/pi", "", map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "notifications/initialized",
+	})
+	if notifResp.StatusCode != http.StatusAccepted || len(notifBody) != 0 {
+		t.Fatalf("expected 202 empty body on notification, got %d (%q)", notifResp.StatusCode, string(notifBody))
+	}
+
+	delReq, _ := http.NewRequest(http.MethodDelete, srv.URL+"/mcp/reviewer/pi", nil)
+	delReq.Header.Set("Mcp-Session-Id", sid)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 on DELETE, got %d", delResp.StatusCode)
+	}
+
+	// 3. tools/list injects required cwd property without mutating ActionDef.InputSchema.
+	_, listBody := postMCP(t, srv.URL+"/mcp/reviewer/pi", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/list",
+	})
+	var listRPC struct {
+		Result struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				InputSchema map[string]any `json:"inputSchema"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(listBody, &listRPC); err != nil {
+		t.Fatal(err)
+	}
+	seenVote := false
+	for _, tool := range listRPC.Result.Tools {
+		if tool.Name == "human_override" || tool.Name == "create_change" {
+			t.Fatalf("unexpected non-reviewer tool exposed: %s", tool.Name)
+		}
+		if tool.Name == "vote" {
+			seenVote = true
+		}
+		props, _ := tool.InputSchema["properties"].(map[string]any)
+		if _, ok := props["cwd"]; !ok {
+			t.Fatalf("tool %s missing injected cwd property", tool.Name)
+		}
+	}
+	if !seenVote {
+		t.Fatal("expected vote tool for reviewer role")
+	}
+	reg := actions.NewRegistry(nil)
+	voteDef, _ := reg.GetByName("vote")
+	origProps, _ := voteDef.InputSchema["properties"].(map[string]any)
+	if _, mutated := origProps["cwd"]; mutated {
+		t.Fatal("ActionDef.InputSchema was mutated in-place")
+	}
+}
+
+func TestHTTPMCPMultiRepoCWDRoutingAndSSEProgress(t *testing.T) {
+	pool := daemon.NewPool(filepath.Join(t.TempDir(), "repos.json"), time.Minute)
+	defer pool.Close()
+
+	repoA := initHTTPTestRepo(t, "repo-a")
+	repoB := initHTTPTestRepo(t, "repo-b")
+
+	srv := httptest.NewServer(NewHTTPHandler(context.Background(), pool))
+	defer srv.Close()
+
+	// 1. Missing cwd returns actionable isError: true with pwd/git status hint.
+	_, missingBody := postMCP(t, srv.URL+"/mcp/orchestrator/orch", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "list_changes",
+			"arguments": map[string]any{},
+		},
+	})
+	if !strings.Contains(string(missingBody), `"isError":true`) || !strings.Contains(string(missingBody), "pwd") {
+		t.Fatalf("expected missing cwd error hint, got %s", string(missingBody))
+	}
+
+	// 2. Create change in repoA, upload patchset, and verify repoB remains isolated.
+	_, chBody := postMCP(t, srv.URL+"/mcp/orchestrator/orch", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "create_change",
+			"arguments": map[string]any{"cwd": repoA, "title": "HTTP MCP Repo A"},
+		},
+	})
+	var chResp struct {
+		Result struct {
+			StructuredContent store.Change `json:"structuredContent"`
+			IsError           bool         `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(chBody, &chResp); err != nil || chResp.Result.IsError || chResp.Result.StructuredContent.ID == "" {
+		t.Fatalf("create_change failed: err=%v body=%s", err, string(chBody))
+	}
+	chID := chResp.Result.StructuredContent.ID
+
+	_, listBBody := postMCP(t, srv.URL+"/mcp/orchestrator/orch", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "list_changes",
+			"arguments": map[string]any{"cwd": repoB},
+		},
+	})
+	if strings.Contains(string(listBBody), chID) {
+		t.Fatalf("repoB unexpectedly contains repoA change %s: %s", chID, string(listBBody))
+	}
+
+	_, psBody := postMCP(t, srv.URL+"/mcp/executor/exec", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      4,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "upload_patchset",
+			"arguments": map[string]any{"cwd": repoA, "change_id": chID},
+		},
+	})
+	if strings.Contains(string(psBody), `"isError":true`) {
+		t.Fatalf("upload_patchset failed: %s", string(psBody))
+	}
+
+	// 3. Streamable SSE wait_for_triage wakes up cleanly when r1 and r2 vote via HTTP MCP.
+	waitReqBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      5,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "wait_for_triage",
+			"arguments": map[string]any{"cwd": repoA, "change_id": chID, "timeout_sec": 15},
+			"_meta":     map[string]any{"progressToken": "tok-http-1"},
+		},
+	})
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp/orchestrator/orch", bytes.NewReader(waitReqBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+
+	sseResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+	if !strings.Contains(sseResp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("expected text/event-stream response, got %q", sseResp.Header.Get("Content-Type"))
+	}
+
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		postMCP(t, srv.URL+"/mcp/reviewer/r1", "", map[string]any{
+			"jsonrpc": "2.0",
+			"id":      10,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      "vote",
+				"arguments": map[string]any{"cwd": repoA, "change_id": chID, "score": 2, "description": "r1 ok"},
+			},
+		})
+		time.Sleep(100 * time.Millisecond)
+		postMCP(t, srv.URL+"/mcp/reviewer/r2", "", map[string]any{
+			"jsonrpc": "2.0",
+			"id":      11,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      "vote",
+				"arguments": map[string]any{"cwd": repoA, "change_id": chID, "score": 2, "description": "r2 ok"},
+			},
+		})
+	}()
+
+	var sseLines []string
+	scanner := bufio.NewScanner(sseResp.Body)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "data: ") {
+			sseLines = append(sseLines, strings.TrimPrefix(line, "data: "))
+		}
+	}
+	if len(sseLines) < 2 {
+		t.Fatalf("expected progress notifications + final response in SSE stream, got %d frames: %v", len(sseLines), sseLines)
+	}
+	last := sseLines[len(sseLines)-1]
+	if !strings.Contains(last, core.StateTriage) || !strings.Contains(last, `"ready":true`) {
+		t.Fatalf("expected final wait_for_triage SSE result ready=true, got %s", last)
+	}
+}
