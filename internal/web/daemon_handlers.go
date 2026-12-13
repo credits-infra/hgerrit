@@ -13,6 +13,18 @@ func (s *Server) mountDaemonRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/changes", s.handleDaemonChangesList)
 	mux.HandleFunc("/api/events", s.handleDaemonEvents)
 	mux.HandleFunc("/api/repos/", s.handleDaemonReposAPI)
+	mux.HandleFunc("/mcp/", s.handleMCP)
+}
+
+func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
+	s.addrMu.RLock()
+	h := s.mcpHandler
+	s.addrMu.RUnlock()
+	if h == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "MCP endpoint is unavailable")
+		return
+	}
+	h.ServeHTTP(w, r)
 }
 
 func (s *Server) handleDaemonChangesList(w http.ResponseWriter, r *http.Request) {

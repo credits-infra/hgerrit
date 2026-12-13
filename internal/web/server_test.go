@@ -617,3 +617,107 @@ func TestDaemonServerRejectsNonLoopbackListenAddr(t *testing.T) {
 		}
 	}
 }
+
+func TestDaemonServerOnDemandDiffMCPMountAndAssetChecks(t *testing.T) {
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Tester",
+			"GIT_AUTHOR_EMAIL=tester@example.com",
+			"GIT_COMMITTER_NAME=Tester",
+			"GIT_COMMITTER_EMAIL=tester@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init")
+	runGit("config", "user.name", "Tester")
+	runGit("config", "user.email", "tester@example.com")
+	_ = os.WriteFile(filepath.Join(repo, "a.go"), []byte("package a\nfunc A() int { return 1 }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "b.go"), []byte("package a\nfunc B() int { return 2 }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, ".hgerrit.yaml"), []byte("quorum: 1\nverified:\n  - \"echo ok\"\nreviewers:\n  - actor: r1\n    driver: subagent\n"), 0o644)
+	runGit("add", "a.go", "b.go", ".hgerrit.yaml")
+	runGit("commit", "-m", "init")
+
+	pool := daemon.NewPool(filepath.Join(t.TempDir(), "repos.json"), time.Minute)
+	defer pool.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	re, err := pool.GetOrLoad(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := re.Engine.CreateChange(ctx, "orch", "On-Demand Diff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(repo, "a.go"), []byte("package a\nfunc A() int { return 10 }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "b.go"), []byte("package a\nfunc B() int { return 20 }\n"), 0o644)
+	if _, err := re.Engine.UploadPatchset(ctx, "exec", ch.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := NewDaemonServer(pool, DaemonOptions{
+		ListenAddr: "127.0.0.1:0",
+		TokenPath:  filepath.Join(t.TempDir(), "ui.token"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseURL, err := srv.Start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. stats_only=1 returns stats without full diff payload.
+	statsResp, err := http.Get(baseURL + "/api/repos/" + re.RepoID + "/changes/" + ch.ID + "/diff?from=0&to=1&stats_only=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	statsBody, _ := io.ReadAll(statsResp.Body)
+	statsResp.Body.Close()
+	if statsResp.StatusCode != http.StatusOK || !strings.Contains(string(statsBody), `"diff":""`) || !strings.Contains(string(statsBody), `"a.go"`) {
+		t.Fatalf("unexpected stats_only response: %d %s", statsResp.StatusCode, string(statsBody))
+	}
+
+	// 2. file=a.go returns only a.go diff.
+	fileResp, err := http.Get(baseURL + "/api/repos/" + re.RepoID + "/changes/" + ch.ID + "/diff?from=0&to=1&file=a.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileBody, _ := io.ReadAll(fileResp.Body)
+	fileResp.Body.Close()
+	if fileResp.StatusCode != http.StatusOK || !strings.Contains(string(fileBody), "return 10") || strings.Contains(string(fileBody), "return 20") {
+		t.Fatalf("unexpected single-file diff response: %d %s", fileResp.StatusCode, string(fileBody))
+	}
+
+	// 3. Daemon HTTP mounts /mcp/{role}/{actor}.
+	mcpResp, err := http.Post(baseURL+"/mcp/reviewer/pi", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpBody, _ := io.ReadAll(mcpResp.Body)
+	mcpResp.Body.Close()
+	if mcpResp.StatusCode != http.StatusOK || !strings.Contains(string(mcpBody), `"vote"`) || !strings.Contains(string(mcpBody), `"cwd"`) {
+		t.Fatalf("unexpected /mcp/reviewer/pi response: %d %s", mcpResp.StatusCode, string(mcpBody))
+	}
+
+	// 4. Embedded UI checks: hides subagent runs, uses stats_only + per-file diff, responsive CSS.
+	rootResp, err := http.Get(baseURL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	htmlBytes, _ := io.ReadAll(rootResp.Body)
+	rootResp.Body.Close()
+	html := string(htmlBytes)
+	for _, want := range []string{`r.driver !== 'subagent'`, `stats_only=1`, `toggle-file-diff-btn`, `overflow-x: auto`, `min-width: 0`} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("embedded index.html missing expected UI behavior %q", want)
+		}
+	}
+}

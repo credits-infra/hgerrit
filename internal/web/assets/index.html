@@ -188,6 +188,7 @@
       display: grid;
       gap: 16px;
     }
+    .container > *, .grid-two > * { min-width: 0; }
     .grid-two {
       display: grid;
       grid-template-columns: minmax(320px, 1fr) minmax(360px, 1.3fr);
@@ -195,6 +196,10 @@
     }
     @media (max-width: 960px) {
       .grid-two { grid-template-columns: 1fr; }
+      .topbar { padding: 10px 14px; }
+      .container { padding: 0 12px; }
+      .override-bar { padding: 10px 12px; }
+      .hide-mobile { display: none !important; }
     }
 
     .card {
@@ -202,6 +207,62 @@
       border: 1px solid var(--color-outline-variant);
       border-radius: var(--radius-lg);
       padding: 16px;
+      min-width: 0;
+    }
+    .diff-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .diff-file-list {
+      display: grid;
+      gap: 8px;
+    }
+    .diff-file-card {
+      border: 1px solid var(--color-outline-variant);
+      border-radius: var(--radius);
+      background: var(--color-surface-container);
+      overflow: hidden;
+      min-width: 0;
+    }
+    .diff-file-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+    }
+    .diff-file-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .diff-file-path {
+      font-family: var(--font-code);
+      font-size: 13px;
+      font-weight: 600;
+      word-break: break-all;
+      min-width: 0;
+    }
+    .diff-render-box {
+      border-top: 1px solid var(--color-outline-variant);
+      background: var(--color-surface);
+      max-width: 100%;
+      overflow-x: auto;
+      padding: 4px;
+    }
+    .diff-render-box .d2h-wrapper,
+    .diff-render-box .d2h-file-wrapper,
+    .diff-render-box .d2h-code-wrapper,
+    .diff-render-box .d2h-file-side-diff {
+      max-width: 100%;
+      overflow-x: auto;
     }
     .card-title {
       font-size: 15px;
@@ -863,12 +924,12 @@
 
       function renderRuns(detail) {
         const container = document.getElementById('runs-container');
-        const runs = detail.reviewer_runs || [];
+        const runs = (detail.reviewer_runs || []).filter((r) => r.driver !== 'subagent');
         const votes = detail.votes || [];
         const threads = detail.threads || [];
 
         if (runs.length === 0) {
-          container.innerHTML = '<div style="color: var(--color-text-secondary);">No runs recorded yet.</div>';
+          container.innerHTML = '<div style="color: var(--color-text-secondary);">No subprocess runs recorded yet.</div>';
           return;
         }
 
@@ -1006,26 +1067,161 @@
         </article>`;
       }
 
-      async function loadDiff() {
-        const fromPS = document.getElementById('from-ps').value || '0';
-        const toPS = document.getElementById('to-ps').value || '0';
-        const container = document.getElementById('diff-container');
-        const data = await fetchJSON(`${apiBase()}/diff?from=${fromPS}&to=${toPS}`);
-        if (!data.diff) {
-          container.innerHTML = '<div style="color: var(--color-text-secondary);">No diff available for selected patchsets.</div>';
+      let selectedDiffFormat = 'line-by-line';
+
+      function effectiveDiffFormat() {
+        if (window.matchMedia && window.matchMedia('(max-width: 960px)').matches) {
+          return 'line-by-line';
+        }
+        return selectedDiffFormat;
+      }
+
+      function renderDiffTextInto(targetEl, diffText, drawFileList) {
+        if (!diffText) {
+          targetEl.innerHTML = '<div style="padding: 8px 12px; color: var(--color-text-secondary);">Empty diff (binary file or metadata-only change).</div>';
           return;
         }
         if (window.Diff2HtmlUI) {
-          const ui = new window.Diff2HtmlUI(container, data.diff, {
-            drawFileList: true,
+          targetEl.innerHTML = '';
+          const ui = new window.Diff2HtmlUI(targetEl, diffText, {
+            drawFileList: Boolean(drawFileList),
             matching: 'lines',
-            outputFormat: 'line-by-line',
+            outputFormat: effectiveDiffFormat(),
             highlight: true
           });
           ui.draw();
         } else {
-          container.innerHTML = `<pre class="log-pre">${escapeHTML(data.diff)}</pre>`;
+          targetEl.innerHTML = `<pre class="log-pre">${escapeHTML(diffText)}</pre>`;
         }
+      }
+
+      async function loadDiff() {
+        const fromPS = document.getElementById('from-ps').value || '0';
+        const toPS = document.getElementById('to-ps').value || '0';
+        const container = document.getElementById('diff-container');
+        const data = await fetchJSON(`${apiBase()}/diff?from=${fromPS}&to=${toPS}&stats_only=1`);
+        const stats = data.stats || [];
+        if (stats.length === 0) {
+          container.innerHTML = '<div style="color: var(--color-text-secondary);">No diff available for selected patchsets.</div>';
+          return;
+        }
+
+        let totalAdded = 0;
+        let totalDeleted = 0;
+        for (const st of stats) {
+          totalAdded += st.added || 0;
+          totalDeleted += st.deleted || 0;
+        }
+
+        const fileCardsHTML = stats.map((st) => {
+          const statBadges = st.binary
+            ? '<span class="tag">binary</span>'
+            : `<span class="tag tag-success">+${st.added || 0}</span><span class="tag tag-error">-${st.deleted || 0}</span>`;
+          return `<div class="diff-file-card" data-file="${escapeHTML(st.path)}">
+            <div class="diff-file-header">
+              <div class="diff-file-meta">
+                <span class="diff-file-path">${escapeHTML(st.path)}</span>
+                ${statBadges}
+              </div>
+              <button type="button" class="btn btn-sm toggle-file-diff-btn" aria-expanded="false">View Diff</button>
+            </div>
+            <div class="diff-render-box" hidden></div>
+          </div>`;
+        }).join('');
+
+        container.innerHTML = `
+          <div class="diff-toolbar">
+            <div class="diff-file-meta">
+              <span class="tag">${stats.length} files</span>
+              <span class="tag tag-success">+${totalAdded}</span>
+              <span class="tag tag-error">-${totalDeleted}</span>
+            </div>
+            <div class="controls">
+              <button type="button" class="btn btn-sm diff-fmt-btn ${selectedDiffFormat === 'line-by-line' ? 'btn-primary' : ''}" data-fmt="line-by-line">Unified</button>
+              <button type="button" class="btn btn-sm diff-fmt-btn hide-mobile ${selectedDiffFormat === 'side-by-side' ? 'btn-primary' : ''}" data-fmt="side-by-side">Side-by-Side</button>
+              <button type="button" id="load-all-diff-btn" class="btn btn-sm">Load All Diffs</button>
+            </div>
+          </div>
+          <div id="diff-file-list" class="diff-file-list">${fileCardsHTML}</div>
+          <div id="diff-all-box" class="diff-render-box" style="margin-top: 12px;" hidden></div>
+        `;
+
+        const fileDiffCache = new Map();
+        async function drawFileCard(card, forceOpen) {
+          const filePath = card.dataset.file;
+          const btn = card.querySelector('.toggle-file-diff-btn');
+          const box = card.querySelector('.diff-render-box');
+          if (!box.hidden && !forceOpen) {
+            box.hidden = true;
+            btn.textContent = 'View Diff';
+            btn.setAttribute('aria-expanded', 'false');
+            return;
+          }
+          box.hidden = false;
+          btn.textContent = 'Hide Diff';
+          btn.setAttribute('aria-expanded', 'true');
+
+          if (!fileDiffCache.has(filePath)) {
+            box.innerHTML = '<div style="padding: 8px 12px; color: var(--color-text-secondary);">Loading diff...</div>';
+            try {
+              const res = await fetchJSON(`${apiBase()}/diff?from=${fromPS}&to=${toPS}&file=${encodeURIComponent(filePath)}`);
+              fileDiffCache.set(filePath, res.diff || '');
+            } catch (err) {
+              box.innerHTML = `<div style="padding: 8px 12px; color: #cf1322;">Failed to load diff: ${escapeHTML(err.message)}</div>`;
+              return;
+            }
+          }
+          renderDiffTextInto(box, fileDiffCache.get(filePath), false);
+        }
+
+        container.querySelectorAll('.diff-file-card').forEach((card) => {
+          const btn = card.querySelector('.toggle-file-diff-btn');
+          btn.addEventListener('click', () => drawFileCard(card, false));
+        });
+
+        const loadAllBtn = container.querySelector('#load-all-diff-btn');
+        const allBox = container.querySelector('#diff-all-box');
+        let allLoaded = false;
+        let fullDiffText = '';
+        loadAllBtn.addEventListener('click', async () => {
+          if (!allBox.hidden) {
+            allBox.hidden = true;
+            loadAllBtn.textContent = 'Load All Diffs';
+            return;
+          }
+          allBox.hidden = false;
+          loadAllBtn.textContent = 'Hide All Diffs';
+          if (!allLoaded) {
+            allBox.innerHTML = '<div style="padding: 8px 12px; color: var(--color-text-secondary);">Loading full diff...</div>';
+            try {
+              const res = await fetchJSON(`${apiBase()}/diff?from=${fromPS}&to=${toPS}`);
+              fullDiffText = res.diff || '';
+              allLoaded = true;
+            } catch (err) {
+              allBox.innerHTML = `<div style="padding: 8px 12px; color: #cf1322;">Failed to load diff: ${escapeHTML(err.message)}</div>`;
+              return;
+            }
+          }
+          renderDiffTextInto(allBox, fullDiffText, true);
+        });
+
+        container.querySelectorAll('.diff-fmt-btn').forEach((fmtBtn) => {
+          fmtBtn.addEventListener('click', () => {
+            selectedDiffFormat = fmtBtn.dataset.fmt;
+            container.querySelectorAll('.diff-fmt-btn').forEach((b) => {
+              b.classList.toggle('btn-primary', b.dataset.fmt === selectedDiffFormat);
+            });
+            container.querySelectorAll('.diff-file-card').forEach((card) => {
+              const box = card.querySelector('.diff-render-box');
+              if (!box.hidden && fileDiffCache.has(card.dataset.file)) {
+                renderDiffTextInto(box, fileDiffCache.get(card.dataset.file), false);
+              }
+            });
+            if (!allBox.hidden && allLoaded) {
+              renderDiffTextInto(allBox, fullDiffText, true);
+            }
+          });
+        });
       }
 
       // Accessible validation feedback after interaction (:user-invalid + aria-invalid sync)

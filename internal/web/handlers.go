@@ -157,12 +157,36 @@ func serveChangeDiff(w http.ResponseWriter, r *http.Request, eng *core.Engine, c
 		fromRef = fromPatchset.RefName
 	}
 
-	diffText, err := eng.Git.FullDiff(r.Context(), fromRef, toPatchset.RefName, eng.Config.DiffExclude)
+	stats, err := eng.Git.DiffStat(r.Context(), fromRef, toPatchset.RefName, eng.Config.DiffExclude)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	stats, err := eng.Git.DiffStat(r.Context(), fromRef, toPatchset.RefName, eng.Config.DiffExclude)
+	if r.URL.Query().Get("stats_only") == "1" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"from_ps": fromPS,
+			"to_ps":   toPS,
+			"diff":    "",
+			"stats":   stats,
+		})
+		return
+	}
+	if filePath := r.URL.Query().Get("file"); filePath != "" {
+		diffText, err := eng.Git.FileDiff(r.Context(), fromRef, toPatchset.RefName, filePath, eng.Config.DiffExclude)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"from_ps":   fromPS,
+			"to_ps":     toPS,
+			"file_path": filePath,
+			"diff":      diffText,
+		})
+		return
+	}
+
+	diffText, err := eng.Git.FullDiff(r.Context(), fromRef, toPatchset.RefName, eng.Config.DiffExclude)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return

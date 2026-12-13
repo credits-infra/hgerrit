@@ -17,6 +17,7 @@ import (
 
 	"github.com/endcredits/hgerrit/internal/core"
 	"github.com/endcredits/hgerrit/internal/daemon"
+	"github.com/endcredits/hgerrit/internal/mcp"
 )
 
 // Options configures the local on-demand Web UI server.
@@ -44,6 +45,7 @@ type Server struct {
 	token      string
 	tokenPath  string
 	httpSrv    *http.Server
+	mcpHandler http.Handler
 	listener   net.Listener
 	doneCh     chan struct{}
 	stopOnce   sync.Once
@@ -101,6 +103,7 @@ func NewDaemonServer(pool *daemon.Pool, opts DaemonOptions) (*Server, error) {
 		listenAddr: opts.ListenAddr,
 		token:      token,
 		tokenPath:  opts.TokenPath,
+		mcpHandler: mcp.NewHTTPHandler(context.Background(), pool),
 		doneCh:     make(chan struct{}),
 		indexHTML:  indexHTML,
 		uiFS:       assetHandler,
@@ -206,6 +209,9 @@ func (s *Server) Start(ctx context.Context) (string, error) {
 	s.addrMu.Lock()
 	s.listener = ln
 	s.actualAddr = ln.Addr().String()
+	if s.daemonMode {
+		s.mcpHandler = mcp.NewHTTPHandler(ctx, s.pool)
+	}
 	s.addrMu.Unlock()
 
 	go func() {
