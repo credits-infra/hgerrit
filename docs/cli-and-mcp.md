@@ -37,14 +37,19 @@
 
 ## CLI 通道与终端护栏
 
-CLI 自动把注册表内的全部 Action 挂载为 kebab-case 子命令，支持全局 `--json`、`--role` 与 `--actor` 参数，并附带以下专用命令：
+CLI 自动把注册表内的全部 Action 挂载为 kebab-case 子命令，默认作为薄客户端通过 UDS 连接用户级 Daemon 执行；若检测到 Daemon 未运行，命令行给出启动提示（可传 `--standalone` 回退至单次本地直连模式）。
 
-- `hgerrit logs <change-id> <actor> [--patchset N]`：直接输出 `.git/hgerrit/logs/` 下的原始运行日志。
+全局参数支持 `--json`、`--role`、`--actor`、`--repo <path>`、`--socket <path>` 与 `--standalone`，并附带以下专用命令：
+
+- `hgerrit daemon [--foreground] [--listen 127.0.0.1:18080] [--idle-timeout 10m]`：启动用户级常驻 Daemon（默认后台托管，传 `--foreground` 保持前台输出日志）。
+- `hgerrit daemon status`：查询 Daemon PID、监听端口、Token 路径与已挂载仓库列表。
+- `hgerrit mcp serve`：启动 MCP STDIO 代理服务端（保留 `hgerrit mcp` 兼容入口）。
+- `hgerrit logs <change-id> <actor> [--patchset N]`：经 Daemon 或本地读取 `.git/hgerrit/logs/` 下的原始运行日志。
 - `hgerrit reviewer skip --change-id <id> --actor <name>`：`reviewer-skip` 的快捷别名。
 - `hgerrit export --md --change-id <id>`：`export-md` 的快捷别名。
-- `hgerrit ui [--change <id>] [--watch] [--port N]`：拉起本地按需仲裁或实时围观界面。
+- `hgerrit ui [--change <id>] [--watch] [--port N]`：默认从 Daemon 读取 `ui.token` 并打开常驻面板（传入 `--standalone` 时拉起单仓临时服务）。
 
-执行任何 `HumanOnly` 命令时，`HumanGuard` 会拦截带有 `HGERRIT_AGENT` 环境变量的调用，调用 `golang.org/x/term` 校验标准输入为真实交互式终端（`isatty`），并在二次确认后放行。
+执行任何 `HumanOnly` 命令时，`HumanGuard` 在本机端先行拦截带有 `HGERRIT_AGENT` 环境变量的调用，调用 `golang.org/x/term` 校验标准输入为真实交互式终端（`isatty`），并在二次确认后才转发至 Daemon。
 
 ## 双通道一致性校验
 

@@ -88,7 +88,7 @@ cmd/hgerrit
 
 #### Wave 2: 消费者通道并行改造（Subagent Fan-Out）
 - [x] Task 5.3 (Subagent A): 实现 `internal/mcp/proxy.go` UDS 代理模式与进度转发，同步 `docs/cli-and-mcp.md`
-- [ ] Task 5.4 (Subagent B): 实现 `hgerrit daemon`、`mcp serve` 与 CLI 默认 UDS / `--standalone` 双模式，同步 `docs/cli-and-mcp.md`
+- [x] Task 5.4 (Subagent B): 实现 `hgerrit daemon`、`mcp serve` 与 CLI 默认 UDS / `--standalone` 双模式，同步 `docs/cli-and-mcp.md`
 - [ ] Task 5.5 (Subagent C): 实现 `internal/web` 常驻 Daemon 多仓库接口、全局 `/api/events` SSE 与 `ui.token`/`HttpOnly` Cookie 鉴权，同步 `docs/web-ui.md`
 - [ ] Checkpoint 5B: Wave 2 汇总验证 `go test -race ./... && go vet ./...`
 

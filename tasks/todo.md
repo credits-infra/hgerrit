@@ -295,12 +295,12 @@
 ### Task 5.4 (Wave 2 Parallel - Subagent B): CLI dual-mode, `hgerrit daemon`, and `mcp serve` (`internal/cli`, `cmd/hgerrit`)
 **Description:** Upgrade CLI to route through Daemon UDS by default, add `daemon` (`--foreground`, `status`) and `mcp serve`, support `--standalone`/`--repo`/`--socket`, keep local `HumanGuard`, and update `cli_test.go`.
 **Acceptance criteria:**
-- [ ] `hgerrit daemon --foreground` starts Pool + Web + UDS cleanly; `hgerrit daemon status` queries UDS
-- [ ] `HumanGuard` validates `HGERRIT_AGENT` and `isatty` before forwarding `HumanOnly` actions to Daemon
-- [ ] Default UDS mode returns clear startup hint when daemon is down; `--standalone` runs locally
-- [ ] `docs/cli-and-mcp.md` updated with dual-mode CLI and daemon commands
+- [x] `hgerrit daemon --foreground` starts Pool + Web + UDS cleanly; `hgerrit daemon status` queries UDS
+- [x] `HumanGuard` validates `HGERRIT_AGENT` and `isatty` before forwarding `HumanOnly` actions to Daemon
+- [x] Default UDS mode returns clear startup hint when daemon is down; `--standalone` runs locally
+- [x] `docs/cli-and-mcp.md` updated with dual-mode CLI and daemon commands
 **Verification:**
-- [ ] `go test -race -v ./internal/cli/... && go build ./...`
+- [x] `go test -race -v ./internal/cli/... && go build ./...`
 **Dependencies:** Task 5.2
 **Files likely touched:** `internal/cli/cli.go`, `internal/cli/cli_test.go`, `cmd/hgerrit/main.go`, `docs/cli-and-mcp.md`
 **Estimated scope:** Medium (4 files)
