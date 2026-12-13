@@ -102,3 +102,18 @@ INIT ──► VERIFYING ──(失败: Verified -1)──► EXECUTOR_FIXING
 1. **单仓库本地生命周期**：审校历史、日志与自定义 Git Refs 全部绑定在本地 `.git/hgerrit/` 目录内，V1 不提供跨机器同步或远端 Gerrit 服务端协议兼容。
 2. **宿主机依赖前提**：运行机器需要安装 `git >= 2.20`；若配置了 `driver: "exec"` 外部审校器，对应的 CLI 工具需已在 `PATH` 中就绪。
 3. **视图范围限制**：Web 界面聚焦于 Patchset 差异审校、实时日志折叠与 `Human-Override` 仲裁，不包含全仓库文件树浏览或全局代码搜索。
+
+## V1.2 增量架构：单二进制双模式与用户级 Daemon
+
+V1.2 在保持各仓库 `.git/hgerrit/state.db` 隔离与 `internal/core` 状态机逻辑不变的前提下，引入用户级常驻 Daemon 接管子进程调度、事件广播与多仓库聚合界面：
+
+```text
+CLI / MCP Thin Client ──(UDS: $XDG_RUNTIME_DIR/hgerrit.sock)──► hgerrit daemon
+                                                                  ├── Pool (map[gitCommonDir]*RepoEngine)
+                                                                  ├── Global Hub (跨仓库内存 Pub/Sub)
+                                                                  └── Persistent Web UI (127.0.0.1:18080)
+```
+
+- **仓库路由归一化**：客户端每次请求携带 `cwd`（或 `--repo`），Daemon 通过 `git rev-parse --git-common-dir` 结合路径规范化定位主仓库公共目录，确保主仓库、子目录与只读 Worktree 命中同一份 `RepoEngine`。
+- **`RepoEngine` 懒加载池与单写者**：首次访问仓库时挂载配置与 SQLite 连接；写操作通过仓库级互斥锁串行落盘，读操作与 `wait_for_triage` 并发执行；当仓库无 `RUNNING` 子进程且无活跃订阅超过 10 分钟，自动关闭数据库连接并回收句柄。
+- **近期仓库清单**：已访问仓库路径记录在 `~/.config/hgerrit/repos.json`（权限 `0600`），Daemon 启动或聚合查询时读取并自动剔除磁盘上已删除的仓库路径。

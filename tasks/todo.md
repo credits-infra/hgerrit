@@ -238,3 +238,114 @@
 - [x] `go vet ./...` passes
 - [x] `document-style-guard` grep check returns empty across `docs/` and `README.md`
 - [x] `git log` confirms every commit has `Signed-off-by:`, `Model:`, and `Harness:`
+
+---
+
+## V1.2 Incremental Upgrade: Daemon, UDS Thin Clients & Multi-Repo Web UI
+
+### Task 5.0: Update V1.2 plan, todo list, and `docs/architecture.md`
+**Description:** Append V1.2 wave-based execution plan to `tasks/plan.md` and `tasks/todo.md` and document V1.2 daemon + `RepoEngine` pool architecture in `docs/architecture.md`.
+**Acceptance criteria:**
+- [x] `tasks/plan.md` and `tasks/todo.md` cover Tasks 5.0–5.7 with wave dependencies and checkpoints
+- [x] `docs/architecture.md` documents V1.2 single-binary dual mode, UDS routing, and `RepoEngine` pool
+- [x] `document-style-guard` check returns zero matches
+**Verification:**
+- [x] `grep -rnE '不是.*而是|并非.*而是|而非|而不是|与其说.*不如说|众所周知|显而易见' docs/ tasks/plan.md` returns empty
+**Dependencies:** None
+**Files likely touched:** `tasks/plan.md`, `tasks/todo.md`, `docs/architecture.md`
+**Estimated scope:** Small (3 files)
+
+### Task 5.1: Add `Broker` hook and `internal/daemon` `RepoEngine` pool & global `Hub`
+**Description:** Add `SetOnPublish`/`SubscriberCount` to `internal/runner/broker.go`, implement `paths.go`, `repos.go`, `pool.go`, and `pool_test.go` in `internal/daemon`, and sync `docs/architecture.md`.
+**Acceptance criteria:**
+- [ ] Worktree/subdir/main repo resolve to the exact same `RepoEngine` keyed by canonical `gitCommonDir`
+- [ ] Concurrent write actions serialize via `writeMu`; `EvictIdle` closes idle engines cleanly
+- [ ] `repos.json` persists visited repos, prunes missing paths, and disambiguates colliding basenames
+- [ ] `AggregateChanges` pins `NEEDS_HUMAN` first and orders remaining changes by `updated_at` DESC
+**Verification:**
+- [ ] `go test -race -v ./internal/runner/... ./internal/daemon/...`
+**Dependencies:** Task 5.0
+**Files likely touched:** `internal/runner/broker.go`, `internal/daemon/paths.go`, `internal/daemon/repos.go`, `internal/daemon/pool.go`, `internal/daemon/pool_test.go`, `docs/architecture.md`
+**Estimated scope:** Medium (6 files)
+
+### Task 5.2: Implement Daemon UDS RPC server and streaming thin client (`internal/daemon`)
+**Description:** Implement `uds.go`, `client.go`, and `uds_test.go` with stale-socket recovery, streaming progress frames, `tools_list`, `action`, `logs`, `status`, and `ping`, syncing `docs/architecture.md`.
+**Acceptance criteria:**
+- [ ] UDS server creates `0600` socket, cleans stale sockets, and rejects duplicate active daemon
+- [ ] `CallAction` streams `progress` frames during `wait_for_triage` and wakes immediately on quorum vote
+- [ ] Checkpoint 5A: `go test -race ./... && go vet ./...` passes
+**Verification:**
+- [ ] `go test -race -v ./internal/daemon/... && go test -race ./... && go vet ./...`
+**Dependencies:** Task 5.1
+**Files likely touched:** `internal/daemon/uds.go`, `internal/daemon/client.go`, `internal/daemon/uds_test.go`, `docs/architecture.md`
+**Estimated scope:** Medium (4 files)
+
+### Task 5.3 (Wave 2 Parallel - Subagent A): MCP UDS daemon proxy (`internal/mcp`)
+**Description:** Add `internal/mcp/proxy.go` forwarding STDIO JSON-RPC requests over Daemon UDS with `notifications/progress` translation and add proxy tests in `internal/mcp/server_test.go`.
+**Acceptance criteria:**
+- [ ] `tools/list` and `tools/call` proxy cleanly through Daemon UDS with `HumanOnly` filtered
+- [ ] `wait_for_triage` forwards UDS progress frames as MCP `notifications/progress` with pure JSON-RPC stdout
+- [ ] `docs/cli-and-mcp.md` updated with MCP proxy mode
+**Verification:**
+- [ ] `go test -race -v ./internal/mcp/...`
+**Dependencies:** Task 5.2
+**Files likely touched:** `internal/mcp/proxy.go`, `internal/mcp/server_test.go`, `docs/cli-and-mcp.md`
+**Estimated scope:** Small (3 files)
+
+### Task 5.4 (Wave 2 Parallel - Subagent B): CLI dual-mode, `hgerrit daemon`, and `mcp serve` (`internal/cli`, `cmd/hgerrit`)
+**Description:** Upgrade CLI to route through Daemon UDS by default, add `daemon` (`--foreground`, `status`) and `mcp serve`, support `--standalone`/`--repo`/`--socket`, keep local `HumanGuard`, and update `cli_test.go`.
+**Acceptance criteria:**
+- [ ] `hgerrit daemon --foreground` starts Pool + Web + UDS cleanly; `hgerrit daemon status` queries UDS
+- [ ] `HumanGuard` validates `HGERRIT_AGENT` and `isatty` before forwarding `HumanOnly` actions to Daemon
+- [ ] Default UDS mode returns clear startup hint when daemon is down; `--standalone` runs locally
+- [ ] `docs/cli-and-mcp.md` updated with dual-mode CLI and daemon commands
+**Verification:**
+- [ ] `go test -race -v ./internal/cli/... && go build ./...`
+**Dependencies:** Task 5.2
+**Files likely touched:** `internal/cli/cli.go`, `internal/cli/cli_test.go`, `cmd/hgerrit/main.go`, `docs/cli-and-mcp.md`
+**Estimated scope:** Medium (4 files)
+
+### Task 5.5 (Wave 2 Parallel - Subagent C): Persistent Daemon HTTP/SSE server and multi-repo API (`internal/web`)
+**Description:** Add `NewDaemonServer`, `ui.token` (`0600`) generation, `?token=` -> `HttpOnly` Cookie exchange, `/api/changes`, global `/api/events`, and `/api/repos/{repo_id}/changes/...` handlers + tests + `docs/web-ui.md`.
+**Acceptance criteria:**
+- [ ] `ui.token` written with `0600` permissions; `?token=` sets `HttpOnly` Cookie and redirects cleanly
+- [ ] Write routes accept Cookie/Header/Query token and reject unauthenticated requests with `401`
+- [ ] `/api/changes` returns sorted multi-repo list; `/api/events` streams `GlobalEvent` SSE frames
+**Verification:**
+- [ ] `go test -race -v ./internal/web/...`
+**Dependencies:** Task 5.2
+**Files likely touched:** `internal/web/server.go`, `internal/web/handlers.go`, `internal/web/daemon_handlers.go`, `internal/web/server_test.go`, `docs/web-ui.md`
+**Estimated scope:** Medium (5 files)
+
+### Checkpoint 5B: Wave 2 Integration
+- [ ] `go test -race ./... && go vet ./...` passes across all packages
+
+### Task 5.6: Multi-repo Gerrit Web UI (`internal/web/assets/index.html`)
+**Description:** Upgrade single-file offline `index.html` with Gerrit Changes table, Search Filter (`status:`, `repo:`, `is:open`, `actor:`, fuzzy match) + quick chips, breadcrumb detail view, Cookie `fetch` credentials, and global SSE alert banner, syncing `docs/web-ui.md`.
+**Acceptance criteria:**
+- [ ] Home view renders aggregated Changes table with `NEEDS_HUMAN` pinned and Search Filter + chips
+- [ ] Zero external `http://`/`https://` `<script>` or `<link>` references remain
+- [ ] Detail view works identically in both daemon multi-repo mode and standalone mode
+**Verification:**
+- [ ] `go test -race -v ./internal/web/... && go build ./...`
+**Dependencies:** Task 5.5
+**Files likely touched:** `internal/web/assets/index.html`, `internal/web/server_test.go`, `docs/web-ui.md`
+**Estimated scope:** Small (3 files)
+
+### Task 5.7: UDS Daemon Parity Tests, V1.2 Multi-Repo E2E Tests & `README.md`
+**Description:** Update `internal/parity/parity_test.go` to run dual-channel parity through a test UDS Daemon, add `TestE2EV12MultiRepoDaemonFlow` in `internal/e2e_test.go`, and update `README.md`.
+**Acceptance criteria:**
+- [ ] CLI thin client and MCP proxy produce identical payloads, SQLite snapshots, and Git trees via UDS Daemon
+- [ ] E2E covers colliding repo basenames, `NEEDS_HUMAN` pinning, Cookie-only override, and `repos.json` restart pruning
+- [ ] `README.md` and `docs/*.md` pass `document-style-guard` check
+**Verification:**
+- [ ] `go test -race -count=1 ./... && go vet ./... && go build -o /tmp/hgerrit ./cmd/hgerrit`
+**Dependencies:** Tasks 5.3, 5.4, 5.6
+**Files likely touched:** `internal/parity/parity_test.go`, `internal/e2e_test.go`, `README.md`, `tasks/todo.md`
+**Estimated scope:** Small (4 files)
+
+### Checkpoint 5C: V1.2 Release Readiness
+- [ ] `go test -race -count=1 ./...` passes
+- [ ] `go vet ./...` passes
+- [ ] `document-style-guard` grep check returns empty across `docs/`, `README.md`, and `tasks/plan.md`
+- [ ] `git log` confirms every V1.2 commit carries `-s`, `Model:`, and `Harness:` trailers

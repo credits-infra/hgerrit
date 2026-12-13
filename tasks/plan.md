@@ -66,3 +66,40 @@ cmd/hgerrit
 | `database/sql` 默认 `DEFERRED` 事务引发写锁竞争 | High | `WithImmediateTx` 显式持有 `*sql.Conn` 执行 `BEGIN IMMEDIATE` |
 | Git `< 2.31` 不支持 `--path-format=absolute` | Med | 统一通过 `filepath.Abs` 解析 `git rev-parse --git-common-dir` 相对路径 |
 | 只读 Worktree 导致 `git worktree remove` 权限失败 | Med | 删除前递归恢复写权限，再执行 `git worktree remove --force` |
+
+---
+
+## V1.2 增量升级规划（单二进制双模式、用户级 Daemon 与多仓库聚合面板）
+
+### 新增架构决策
+1. **核心层零改动**：`internal/core`、`internal/gitx`、`internal/store` 与 `internal/actions` 保持现有契约不变；仅在 `internal/runner.Broker` 增加 `SetOnPublish` 与 `SubscriberCount` 供 Daemon 转发事件及判断闲置状态。
+2. **用户级 UDS Daemon 与仓库路由**：`internal/daemon` 通过 `$XDG_RUNTIME_DIR/hgerrit.sock`（支持 `$HGERRIT_SOCKET` 覆盖）提供流式 JSON 帧 RPC，使用 `git rev-parse --git-common-dir`（经 `EvalSymlinks` 归一化）作为仓库唯一主键，确保主仓库、子目录与只读 Worktree 命中同一 `RepoEngine`。
+3. **单写者串行与闲置回收**：每个 `RepoEngine` 通过 `writeMu` 串行执行写入 Action 与覆写操作，读操作与 `wait_for_triage` 并发执行；当无 `RUNNING` 子进程且无活跃订阅超过 `idleTimeout`（默认 10 分钟）时自动关闭句柄并回收；已访问仓库路径持久化在 `~/.config/hgerrit/repos.json`（启动时自动清理已删除目录）。
+4. **并行分派策略（Wave 2）**：完成 `internal/daemon`（Wave 1）并固定跨包接口签名后，使用 `define_subagent` + `invoke_subagent` 并行推进 MCP 代理（`internal/mcp`）、CLI 双模式（`internal/cli`、`cmd/hgerrit`）与 Web Daemon API（`internal/web`）三个互斥文件集合。
+
+### V1.2 任务清单
+
+#### Wave 0: 规划与架构基线
+- [x] Task 5.0: 更新 `tasks/plan.md`、`tasks/todo.md` 与 `docs/architecture.md`（V1.2 Daemon 与多仓库架构）
+
+#### Wave 1: Daemon 核心池与 UDS IPC（串行）
+- [ ] Task 5.1: 扩展 `runner.Broker` 并实现 `internal/daemon` 路径路由、`repos.json`、全局 `Hub` 与 `RepoEngine` 懒加载池，同步 `docs/architecture.md`
+- [ ] Task 5.2: 实现 `internal/daemon` UDS RPC 服务端与流式 Thin Client（`uds.go`、`client.go`），同步 `docs/architecture.md`（Checkpoint 5A）
+
+#### Wave 2: 消费者通道并行改造（Subagent Fan-Out）
+- [ ] Task 5.3 (Subagent A): 实现 `internal/mcp/proxy.go` UDS 代理模式与进度转发，同步 `docs/cli-and-mcp.md`
+- [ ] Task 5.4 (Subagent B): 实现 `hgerrit daemon`、`mcp serve` 与 CLI 默认 UDS / `--standalone` 双模式，同步 `docs/cli-and-mcp.md`
+- [ ] Task 5.5 (Subagent C): 实现 `internal/web` 常驻 Daemon 多仓库接口、全局 `/api/events` SSE 与 `ui.token`/`HttpOnly` Cookie 鉴权，同步 `docs/web-ui.md`
+- [ ] Checkpoint 5B: Wave 2 汇总验证 `go test -race ./... && go vet ./...`
+
+#### Wave 3: 多仓库 Gerrit Web UI 与端到端验收（串行）
+- [ ] Task 5.6: 升级离线单文件 `index.html`（Changes 聚合首页、Search Filter、快捷筛选芯片、全局 SSE 告警），同步 `docs/web-ui.md`
+- [ ] Task 5.7: 升级 `internal/parity`（基于 UDS Daemon 对拍）、新增 `internal/e2e_test.go` V1.2 多仓库端到端测试并更新 `README.md`（Checkpoint 5C）
+
+### V1.2 风险与缓解
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| 测试中 `t.TempDir()` 生成的 UDS 路径超过 108 字节限制 | Med | UDS 测试可使用 `/tmp/hg-<id>.sock` 短路径 |
+| 并行 Subagent 之间跨包接口签名不一致 | High | Wave 2 启动前锁定 `web.NewDaemonServer` 与 `daemon.StatusInfo` 签名 |
+| 异步回收关闭 SQLite 时仍有正在排队的写入 | High | `EvictIdle` 检查 `activeOps == 0` 且在 Pool 锁保护下摘除后等待关闭 |
