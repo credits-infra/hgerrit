@@ -97,6 +97,10 @@ func TestHTTPMCPEndpointValidationAndSessionLifecycle(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid actor, got %d", resp.StatusCode)
 	}
+	resp, _ = postMCP(t, srv.URL+"/mcp/reviewer/%20pi%20", "", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for whitespace-padded actor, got %d", resp.StatusCode)
+	}
 	getResp, err := http.Get(srv.URL + "/mcp/reviewer/pi")
 	if err != nil {
 		t.Fatal(err)
@@ -106,15 +110,51 @@ func TestHTTPMCPEndpointValidationAndSessionLifecycle(t *testing.T) {
 		t.Fatalf("expected 405 for GET, got %d", getResp.StatusCode)
 	}
 
-	// 2. initialize returns Mcp-Session-Id; notifications/initialized returns 202; DELETE returns 204.
+	// 1b. Security & protocol negotiation checks: Origin 403, non-loopback Host 403, Content-Type 415, unsupported protocolVersion.
+	originReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp/reviewer/pi", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	originReq.Header.Set("Content-Type", "application/json")
+	originReq.Header.Set("Origin", "https://evil.example")
+	originResp, err := http.DefaultClient.Do(originReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originResp.Body.Close()
+	if originResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for Origin header, got %d", originResp.StatusCode)
+	}
+
+	hostReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp/reviewer/pi", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	hostReq.Header.Set("Content-Type", "application/json")
+	hostReq.Host = "evil.example:18080"
+	hostResp, err := http.DefaultClient.Do(hostReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostResp.Body.Close()
+	if hostResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-loopback Host header, got %d", hostResp.StatusCode)
+	}
+
+	ctReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp/reviewer/pi", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	ctReq.Header.Set("Content-Type", "text/plain")
+	ctResp, err := http.DefaultClient.Do(ctReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctResp.Body.Close()
+	if ctResp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for text/plain Content-Type, got %d", ctResp.StatusCode)
+	}
+
+	// 2. initialize returns Mcp-Session-Id and negotiates protocolVersion; notifications/initialized returns 202; DELETE returns 204.
 	initResp, initBody := postMCP(t, srv.URL+"/mcp/reviewer/pi", "", map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
 		"method":  "initialize",
-		"params":  map[string]any{"protocolVersion": "2025-03-26"},
+		"params":  map[string]any{"protocolVersion": "2024-11-05"},
 	})
-	if initResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 on initialize, got %d (%s)", initResp.StatusCode, string(initBody))
+	if initResp.StatusCode != http.StatusOK || !strings.Contains(string(initBody), defaultHTTPProtocolVersion) {
+		t.Fatalf("expected 200 with negotiated protocolVersion %s, got %d (%s)", defaultHTTPProtocolVersion, initResp.StatusCode, string(initBody))
 	}
 	sid := initResp.Header.Get("Mcp-Session-Id")
 	if sid == "" {
@@ -204,6 +244,18 @@ func TestHTTPMCPMultiRepoCWDRoutingAndSSEProgress(t *testing.T) {
 	if !strings.Contains(string(missingBody), `"isError":true`) || !strings.Contains(string(missingBody), "pwd") {
 		t.Fatalf("expected missing cwd error hint, got %s", string(missingBody))
 	}
+	_, relBody := postMCP(t, srv.URL+"/mcp/orchestrator/orch", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "list_changes",
+			"arguments": map[string]any{"cwd": "."},
+		},
+	})
+	if !strings.Contains(string(relBody), `"isError":true`) || !strings.Contains(string(relBody), "absolute path") {
+		t.Fatalf("expected relative cwd rejection, got %s", string(relBody))
+	}
 
 	// 2. Create change in repoA, upload patchset, and verify repoB remains isolated.
 	_, chBody := postMCP(t, srv.URL+"/mcp/orchestrator/orch", "", map[string]any{
@@ -237,6 +289,9 @@ func TestHTTPMCPMultiRepoCWDRoutingAndSSEProgress(t *testing.T) {
 	})
 	if strings.Contains(string(listBBody), chID) {
 		t.Fatalf("repoB unexpectedly contains repoA change %s: %s", chID, string(listBBody))
+	}
+	if strings.Contains(string(listBBody), `"structuredContent"`) {
+		t.Fatalf("expected list_changes array result to omit structuredContent, got %s", string(listBBody))
 	}
 
 	_, psBody := postMCP(t, srv.URL+"/mcp/executor/exec", "", map[string]any{
@@ -313,5 +368,70 @@ func TestHTTPMCPMultiRepoCWDRoutingAndSSEProgress(t *testing.T) {
 	last := sseLines[len(sseLines)-1]
 	if !strings.Contains(last, core.StateTriage) || !strings.Contains(last, `"ready":true`) {
 		t.Fatalf("expected final wait_for_triage SSE result ready=true, got %s", last)
+	}
+}
+
+func TestHTTPMCPWaitForTriageCancelsOnDaemonShutdown(t *testing.T) {
+	pool := daemon.NewPool(filepath.Join(t.TempDir(), "repos.json"), time.Minute)
+	defer pool.Close()
+
+	repo := initHTTPTestRepo(t, "repo-cancel")
+	daemonCtx, cancelDaemon := context.WithCancel(context.Background())
+
+	srv := httptest.NewServer(NewHTTPHandler(daemonCtx, pool))
+	defer srv.Close()
+
+	_, chBody := postMCP(t, srv.URL+"/mcp/orchestrator/orch", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "create_change",
+			"arguments": map[string]any{"cwd": repo, "title": "Daemon Cancel Wait"},
+		},
+	})
+	var chResp struct {
+		Result struct {
+			StructuredContent store.Change `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(chBody, &chResp); err != nil || chResp.Result.StructuredContent.ID == "" {
+		t.Fatalf("create_change failed: err=%v body=%s", err, string(chBody))
+	}
+	chID := chResp.Result.StructuredContent.ID
+	_, psBody := postMCP(t, srv.URL+"/mcp/executor/exec", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "upload_patchset",
+			"arguments": map[string]any{"cwd": repo, "change_id": chID},
+		},
+	})
+	if strings.Contains(string(psBody), `"isError":true`) {
+		t.Fatalf("upload_patchset failed: %s", string(psBody))
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		postMCP(t, srv.URL+"/mcp/orchestrator/orch", "", map[string]any{
+			"jsonrpc": "2.0",
+			"id":      3,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      "wait_for_triage",
+				"arguments": map[string]any{"cwd": repo, "change_id": chID, "timeout_sec": 30},
+			},
+		})
+	}()
+
+	time.Sleep(120 * time.Millisecond)
+	cancelDaemon()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("wait_for_triage did not abort promptly on daemonCtx cancellation")
 	}
 }

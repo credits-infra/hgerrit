@@ -171,7 +171,7 @@ func TestRenderArgs(t *testing.T) {
 	if err := ValidateActor("pi-deepseek_v4.1"); err != nil {
 		t.Fatalf("expected valid actor, got %v", err)
 	}
-	for _, bad := range []string{"", ".", "..", "a..b", "a/b", "a b", "a?b=1"} {
+	for _, bad := range []string{"", ".", "..", "a..b", "a/b", "a b", " pi", "pi ", "pi\n", "a?b=1"} {
 		if err := ValidateActor(bad); err == nil {
 			t.Fatalf("expected ValidateActor(%q) to fail", bad)
 		}

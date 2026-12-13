@@ -112,7 +112,6 @@ func Parse(data []byte) (*Config, error) {
 
 // ValidateActor checks that an actor name is non-empty and safe for URL paths and log filenames.
 func ValidateActor(actor string) error {
-	actor = strings.TrimSpace(actor)
 	if actor == "" {
 		return errors.New("actor must not be empty")
 	}

@@ -337,3 +337,68 @@ func TestCLIDaemonForegroundMountsMCPAndReadinessAfterWebBindAndToken(t *testing
 		t.Fatal("daemon foreground did not exit cleanly after cancel")
 	}
 }
+
+func TestAutoStartDaemonSurfacesStartErrorAndLogPath(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("HGERRIT_CONFIG_DIR", cfgDir)
+	t.Setenv("HGERRIT_NO_AUTOSTART", "")
+
+	repo := setupTestRepoDir(t, "echo ok")
+	sockPath := filepath.Join(t.TempDir(), "missing.sock")
+	var outBuf, errBuf bytes.Buffer
+	app := NewClientApp(sockPath, strings.NewReader(""), &outBuf, &errBuf)
+	app.Executable = "/bin/false"
+
+	err := app.Run(context.Background(), []string{"--repo", repo, "--role", "orchestrator", "list-changes"})
+	if err == nil {
+		t.Fatal("expected error when auto-starting failing daemon binary")
+	}
+	if !errors.Is(err, daemon.ErrDaemonUnavailable) {
+		t.Fatalf("expected ErrDaemonUnavailable wrapper, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "auto-start failed") || !strings.Contains(err.Error(), "daemon.log") {
+		t.Fatalf("expected surfaced auto-start error with daemon.log path, got %v", err)
+	}
+}
+
+func TestStartDetachedDaemonConcurrentExitRace(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("HGERRIT_CONFIG_DIR", cfgDir)
+
+	tokenPath := filepath.Join(cfgDir, "ui.token")
+	if err := os.WriteFile(tokenPath, []byte("race-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sockPath := filepath.Join(t.TempDir(), "race.sock")
+	pool := daemon.NewPool(filepath.Join(cfgDir, "repos.json"), time.Minute)
+	defer pool.Close()
+
+	// Child script sleeps briefly then exits non-zero to simulate losing the UDS bind race.
+	loserScript := filepath.Join(t.TempDir(), "loser.sh")
+	if err := os.WriteFile(loserScript, []byte("#!/bin/sh\nsleep 0.05\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Winner daemon binds sockPath right as the loser exits.
+	udsSrv := daemon.NewUDSServer(pool, sockPath, func() daemon.StatusInfo {
+		return daemon.StatusInfo{PID: 123, SocketPath: sockPath, HTTPAddr: "127.0.0.1:18080", TokenPath: tokenPath}
+	})
+	defer func() { _ = udsSrv.Shutdown() }()
+
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		if err := udsSrv.Listen(); err != nil {
+			return
+		}
+		_ = udsSrv.Serve(context.Background())
+	}()
+
+	var outBuf, errBuf bytes.Buffer
+	app := NewClientApp(sockPath, strings.NewReader(""), &outBuf, &errBuf)
+	app.Executable = loserScript
+
+	if err := app.startDetachedDaemon(context.Background(), true, "127.0.0.1:18080", sockPath, time.Minute, true); err != nil {
+		t.Fatalf("expected startDetachedDaemon to recover via ping probe on winner daemon, got %v", err)
+	}
+}

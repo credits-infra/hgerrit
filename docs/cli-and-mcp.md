@@ -73,3 +73,4 @@ go test -race -v ./internal/parity/...
 
 - 标记为 `HumanOnly` 的操作只允许在人类交互式终端或带有效鉴权凭证的本地 Web 界面中触发，MCP 通道会在 HTTP 入口与注册表入口两处拒绝。
 - 拥有 `executor` 身份的调用方只能访问 `list_changes`、`upload_patchset` 与 `get_todo_fix` 三个操作，无法读取 Reviewer 的原始行级评论或投票内容。
+- Streamable HTTP MCP 端点 `/mcp/{role}/{actor}` 为了简化本地静态配置，不校验 `ui.token`；但服务端会拒绝携带 `Origin` 请求头、非回环 `Host` 请求头，以及非 `application/json` 媒体类型的 `POST` 请求，以阻止浏览器跨站请求伪造与 DNS 重绑定。

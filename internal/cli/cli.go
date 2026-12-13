@@ -29,6 +29,7 @@ import (
 type App struct {
 	Registry   *actions.Registry
 	SocketPath string
+	Executable string
 	In         io.Reader
 	Out        io.Writer
 	ErrOut     io.Writer
@@ -200,8 +201,10 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		Arguments: argBytes,
 	}
 	raw, err := client.CallAction(ctx, req, nil)
-	if a.autoStartDaemonIfNeeded(ctx, sockPath, err) {
+	if started, startErr := a.autoStartDaemonIfNeeded(ctx, sockPath, err); started {
 		raw, err = client.CallAction(ctx, req, nil)
+	} else if startErr != nil {
+		return fmt.Errorf("%w: auto-start failed: %w", daemon.ErrDaemonUnavailable, startErr)
 	}
 	if err != nil {
 		return wrapDaemonErr(err)
@@ -220,11 +223,14 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	return a.printRawJSON(raw, gf.jsonMode)
 }
 
-func (a *App) autoStartDaemonIfNeeded(ctx context.Context, socketPath string, err error) bool {
+func (a *App) autoStartDaemonIfNeeded(ctx context.Context, socketPath string, err error) (bool, error) {
 	if !errors.Is(err, daemon.ErrDaemonUnavailable) || os.Getenv("HGERRIT_NO_AUTOSTART") == "1" {
-		return false
+		return false, nil
 	}
-	return a.startDetachedDaemon(ctx, true, "127.0.0.1:18080", socketPath, daemon.DefaultIdleTimeout, true) == nil
+	if startErr := a.startDetachedDaemon(ctx, true, "127.0.0.1:18080", socketPath, daemon.DefaultIdleTimeout, true); startErr != nil {
+		return false, startErr
+	}
+	return true, nil
 }
 
 func (a *App) runDaemon(ctx context.Context, gf globalFlags, args []string) error {
@@ -364,23 +370,16 @@ func (a *App) startDetachedDaemon(ctx context.Context, jsonMode bool, listenAddr
 	err := client.Ping(pingCtx)
 	cancelPing()
 	if err == nil {
-		if quiet {
-			return nil
-		}
-		info, statusErr := client.Status(ctx)
-		if statusErr == nil {
-			if jsonMode {
-				return a.printOutput(info, true)
-			}
-			return a.printDaemonStatus(info)
-		}
-		fmt.Fprintf(a.Out, "hgerrit daemon ready (socket: %s)\n", socketPath)
-		return nil
+		return a.reportDaemonReady(ctx, client, jsonMode, socketPath, quiet)
 	}
 
-	exe, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("resolve executable: %w", err)
+	exe := a.Executable
+	if exe == "" {
+		var err error
+		exe, err = os.Executable()
+		if err != nil {
+			return fmt.Errorf("resolve executable: %w", err)
+		}
 	}
 
 	childArgs := []string{
@@ -417,6 +416,19 @@ func (a *App) startDetachedDaemon(ctx context.Context, jsonMode bool, listenAddr
 		case <-ctx.Done():
 			return ctx.Err()
 		case waitErr := <-exitCh:
+			// Another concurrent CLI invocation may have won the socket race; probe briefly before failing.
+			for i := 0; i < 6; i++ {
+				if pingDaemonOnce(ctx, client) {
+					return a.reportDaemonReady(ctx, client, jsonMode, socketPath, quiet)
+				}
+				if i < 5 {
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(50 * time.Millisecond):
+					}
+				}
+			}
 			if logPath != "" {
 				return fmt.Errorf("hgerrit daemon exited unexpectedly (%v); see %s", waitErr, logPath)
 			}
@@ -424,27 +436,37 @@ func (a *App) startDetachedDaemon(ctx context.Context, jsonMode bool, listenAddr
 		default:
 		}
 
-		attemptCtx, cancelAttempt := context.WithTimeout(ctx, 200*time.Millisecond)
-		pingErr := client.Ping(attemptCtx)
-		cancelAttempt()
-		if pingErr == nil {
-			if quiet {
-				return nil
-			}
-			info, statusErr := client.Status(ctx)
-			if statusErr == nil {
-				if jsonMode {
-					return a.printOutput(info, true)
-				}
-				return a.printDaemonStatus(info)
-			}
-			fmt.Fprintf(a.Out, "hgerrit daemon ready (socket: %s)\n", socketPath)
-			return nil
+		if pingDaemonOnce(ctx, client) {
+			return a.reportDaemonReady(ctx, client, jsonMode, socketPath, quiet)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 
+	if logPath != "" {
+		return fmt.Errorf("timed out waiting for hgerrit daemon at %s; see %s", socketPath, logPath)
+	}
 	return fmt.Errorf("timed out waiting for hgerrit daemon at %s", socketPath)
+}
+
+func pingDaemonOnce(ctx context.Context, client *daemon.Client) bool {
+	pingCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	return client.Ping(pingCtx) == nil
+}
+
+func (a *App) reportDaemonReady(ctx context.Context, client *daemon.Client, jsonMode bool, socketPath string, quiet bool) error {
+	if quiet {
+		return nil
+	}
+	info, statusErr := client.Status(ctx)
+	if statusErr == nil {
+		if jsonMode {
+			return a.printOutput(info, true)
+		}
+		return a.printDaemonStatus(info)
+	}
+	fmt.Fprintf(a.Out, "hgerrit daemon ready (socket: %s)\n", socketPath)
+	return nil
 }
 
 func openDaemonLogFile() (*os.File, string) {
@@ -512,8 +534,10 @@ func (a *App) runLogs(ctx context.Context, gf globalFlags, args []string) error 
 	sockPath := a.resolveSocket(gf.socket)
 	client := daemon.NewClient(sockPath)
 	logText, err := client.GetLogs(ctx, dir, changeID, logActor, ps)
-	if a.autoStartDaemonIfNeeded(ctx, sockPath, err) {
+	if started, startErr := a.autoStartDaemonIfNeeded(ctx, sockPath, err); started {
 		logText, err = client.GetLogs(ctx, dir, changeID, logActor, ps)
+	} else if startErr != nil {
+		return fmt.Errorf("%w: auto-start failed: %w", daemon.ErrDaemonUnavailable, startErr)
 	}
 	if err != nil {
 		return wrapDaemonErr(err)
@@ -536,8 +560,10 @@ func (a *App) runUI(ctx context.Context, gf globalFlags, args []string) error {
 	sockPath := a.resolveSocket(gf.socket)
 	client := daemon.NewClient(sockPath)
 	status, err := client.Status(ctx)
-	if a.autoStartDaemonIfNeeded(ctx, sockPath, err) {
+	if started, startErr := a.autoStartDaemonIfNeeded(ctx, sockPath, err); started {
 		status, err = client.Status(ctx)
+	} else if startErr != nil {
+		return fmt.Errorf("%w: auto-start failed: %w", daemon.ErrDaemonUnavailable, startErr)
 	}
 	if err != nil {
 		return wrapDaemonErr(err)

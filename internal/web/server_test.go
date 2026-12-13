@@ -520,7 +520,7 @@ func TestDaemonServerOnDemandDiffMCPMountAndAssetChecks(t *testing.T) {
 	htmlBytes, _ := io.ReadAll(rootResp.Body)
 	rootResp.Body.Close()
 	html := string(htmlBytes)
-	for _, want := range []string{`r.driver !== 'subagent'`, `stats_only=1`, `toggle-file-diff-btn`, `overflow-x: auto`, `min-width: 0`} {
+	for _, want := range []string{`r.driver !== 'subagent'`, `stats_only=1`, `toggle-file-diff-btn`, `overflow-x: auto`, `min-width: 0`, `lastHeaderChangeKey`} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("embedded index.html missing expected UI behavior %q", want)
 		}

@@ -8,7 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
+	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -65,7 +68,6 @@ type progressNotification struct {
 type httpHandler struct {
 	daemonCtx context.Context
 	pool      *daemon.Pool
-	sessions  sync.Map // sessionID -> struct{}
 }
 
 // NewHTTPHandler constructs the Streamable HTTP MCP handler mounted at /mcp/{role}/{actor}.
@@ -80,6 +82,15 @@ func NewHTTPHandler(daemonCtx context.Context, pool *daemon.Pool) http.Handler {
 }
 
 func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.TrimSpace(r.Header.Get("Origin")) != "" {
+		writeHTTPErrorJSON(w, http.StatusForbidden, "Origin header is not allowed on /mcp")
+		return
+	}
+	if !isLoopbackHostHeader(r.Host) {
+		writeHTTPErrorJSON(w, http.StatusForbidden, "non-loopback Host header is not allowed on /mcp")
+		return
+	}
+
 	role, actor, code, msg := parseMCPEndpoint(r.URL.Path)
 	if code != 0 {
 		writeHTTPErrorJSON(w, code, msg)
@@ -88,14 +99,15 @@ func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodDelete:
-		if sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id")); sid != "" {
-			h.sessions.Delete(sid)
-		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 
 	case http.MethodPost:
-		// Handled below.
+		mediaType, _, ctErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if ctErr != nil || !strings.EqualFold(mediaType, "application/json") {
+			writeHTTPErrorJSON(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+			return
+		}
 
 	default:
 		w.Header().Set("Allow", "POST, DELETE")
@@ -167,9 +179,9 @@ func (h *httpHandler) handleJSONRPC(w http.ResponseWriter, r *http.Request, role
 	case "initialize":
 		var p initializeParams
 		_ = json.Unmarshal(req.Params, &p)
-		proto := p.ProtocolVersion
-		if proto == "" {
-			proto = defaultHTTPProtocolVersion
+		proto := defaultHTTPProtocolVersion
+		if p.ProtocolVersion == defaultHTTPProtocolVersion {
+			proto = p.ProtocolVersion
 		}
 		sid, err := newSessionID()
 		if err != nil {
@@ -180,7 +192,6 @@ func (h *httpHandler) handleJSONRPC(w http.ResponseWriter, r *http.Request, role
 			})
 			return
 		}
-		h.sessions.Store(sid, struct{}{})
 		w.Header().Set("Mcp-Session-Id", sid)
 		writeHTTPJSON(w, http.StatusOK, rpcResponse{
 			JSONRPC: "2.0",
@@ -251,7 +262,13 @@ func (h *httpHandler) handleToolCall(w http.ResponseWriter, r *http.Request, rol
 
 	actionCtx := h.daemonCtx
 	if p.Name == "wait_for_triage" {
-		actionCtx = r.Context()
+		var cancelWait context.CancelFunc
+		actionCtx, cancelWait = context.WithCancel(r.Context())
+		stopDaemonWatch := context.AfterFunc(h.daemonCtx, cancelWait)
+		defer func() {
+			stopDaemonWatch()
+			cancelWait()
+		}()
 	}
 
 	re, release, err := h.pool.GetOrLoadAcquired(actionCtx, cwd)
@@ -315,15 +332,18 @@ func (h *httpHandler) handleToolCall(w http.ResponseWriter, r *http.Request, rol
 				Error:   &rpcError{Code: -32603, Message: fmt.Sprintf("marshal result: %v", mErr)},
 			}
 		} else {
+			toolResult := map[string]any{
+				"content": []map[string]any{
+					{"type": "text", "text": string(payload)},
+				},
+			}
+			if trimmed := bytes.TrimSpace(payload); len(trimmed) > 0 && trimmed[0] == '{' {
+				toolResult["structuredContent"] = res
+			}
 			resp = rpcResponse{
 				JSONRPC: "2.0",
 				ID:      req.ID,
-				Result: map[string]any{
-					"content": []map[string]any{
-						{"type": "text", "text": string(payload)},
-					},
-					"structuredContent": res,
-				},
+				Result:  toolResult,
 			}
 		}
 	}
@@ -356,6 +376,9 @@ func extractCWDAndCleanArgs(raw json.RawMessage) (cwd string, cleanArgs json.Raw
 	cwd = strings.TrimSpace(cwd)
 	if cwd == "" {
 		return "", nil, missingCWDHint
+	}
+	if !filepath.IsAbs(cwd) {
+		return "", nil, fmt.Sprintf("argument 'cwd' must be an absolute path to your Git repository or worktree (got %q)", cwd)
 	}
 	delete(argMap, "cwd")
 	if len(argMap) == 0 {
@@ -451,4 +474,25 @@ func newSessionID() (string, error) {
 		return "", fmt.Errorf("generate session id: %w", err)
 	}
 	return hex.EncodeToString(raw[:]), nil
+}
+
+func isLoopbackHostHeader(hostHeader string) bool {
+	if hostHeader == "" {
+		return true
+	}
+	host := hostHeader
+	if strings.HasPrefix(host, "[") {
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		} else {
+			host = strings.Trim(host, "[]")
+		}
+	} else if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

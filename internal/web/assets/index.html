@@ -645,6 +645,8 @@
 
       let activeRepoID = '';
       let activeChangeID = '';
+      let lastHeaderChangeKey = '';
+      let lastHeaderCurrentPS = 0;
       let aggregatedChanges = [];
       let searchQuery = '';
       let sseSource = null;
@@ -848,10 +850,16 @@
         rb.hidden = false;
         document.getElementById('mode-badge').textContent = 'DAEMON (SSE)';
 
+        const changeKey = `${activeRepoID}:${ch.id}`;
+        const isSameChange = changeKey === lastHeaderChangeKey;
+        const prevLatestPS = lastHeaderCurrentPS;
+        lastHeaderChangeKey = changeKey;
+        lastHeaderCurrentPS = ch.current_ps;
+
         const fromSel = document.getElementById('from-ps');
         const toSel = document.getElementById('to-ps');
-        const prevFrom = fromSel.value;
-        const prevTo = toSel.value;
+        const prevFrom = isSameChange ? fromSel.value : '';
+        const prevTo = isSameChange ? toSel.value : '';
 
         fromSel.innerHTML = '<option value="0">Base</option>';
         toSel.innerHTML = '';
@@ -860,7 +868,10 @@
           toSel.innerHTML += `<option value="${ps.ps_num}">PS${ps.ps_num}</option>`;
         }
         fromSel.value = (prevFrom && [...fromSel.options].some((o) => o.value === prevFrom)) ? prevFrom : '0';
-        if (prevTo && [...toSel.options].some((o) => o.value === prevTo)) {
+        const trackingLatest = isSameChange && prevTo && ch.current_ps > prevLatestPS && Number(prevTo) === prevLatestPS;
+        if (trackingLatest && ch.current_ps > 0) {
+          toSel.value = String(ch.current_ps);
+        } else if (prevTo && [...toSel.options].some((o) => o.value === prevTo)) {
           toSel.value = prevTo;
         } else if (ch.current_ps > 0) {
           toSel.value = String(ch.current_ps);
@@ -1369,6 +1380,8 @@
         } else {
           activeRepoID = '';
           activeChangeID = '';
+          lastHeaderChangeKey = '';
+          lastHeaderCurrentPS = 0;
           await loadHomeChanges();
         }
       }
