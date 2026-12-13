@@ -79,5 +79,5 @@ hgerrit ui
 ## 边界与限制
 
 - 全部评审状态、日志与自定义引用都保存在本地仓库 `.git/hgerrit/` 目录内，不提供跨机器同步或远端 Gerrit 服务端协议适配。
-- Daemon 提供的 HTTP 服务仅允许绑定本地回环地址（`127.0.0.1`、`::1` 或 `localhost`），UDS Socket 与 `ui.token` 依靠当前操作系统用户的文件权限（`0600`）隔离访问。
+- Daemon 提供的 HTTP 服务仅允许绑定本地回环地址（`127.0.0.1`、`::1` 或 `localhost`）。其中 UDS Socket（`0600`）与 `ui.token`（`0600`）分别保护本地 CLI 通道和 Web 界面中的写入操作（`override` 与 `reviewer-skip`）；只读 HTTP API 与 `/mcp/{role}/{actor}` 不校验 `ui.token`（仅拦截携带 `Origin`、非回环 `Host` 或非 `application/json` 媒体类型的请求），因此本工具仅适合在单人可信开发机上运行，不提供多本地 UNIX 用户之间的隔离。
 - 宿主机需要预先安装 `git >= 2.20`。

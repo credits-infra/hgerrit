@@ -32,7 +32,7 @@
 
 - **路径锁定身份与权限**：URL 路径中的 `{role}` 仅支持 `orchestrator`、`executor` 和 `reviewer`（传入 `human` 返回 `403 Forbidden`），`{actor}` 会经过文件名和 URL 安全字符校验（禁止包含 `/`、`\`、`..` 或空白）。调用 `tools/list` 时，系统只返回该角色有权使用且非 `HumanOnly` 的工具。
 - **通过 `cwd` 参数动态路由仓库**：在 HTTP MCP 下，所有工具的 `inputSchema` 都会自动注入必填字符串参数 `cwd`，工具描述提示模型传入当前 Git 仓库或 Worktree 的绝对路径（不确定时可执行 `pwd` 或 `git status` 确认）。Daemon 收到请求后自动路由并挂载对应仓库的数据库，因此一个全局 MCP 配置即可在多个本地仓库间切换使用。
-- **协议握手与会话**：支持 `POST /mcp/{role}/{actor}` 处理 `initialize`（返回 `Mcp-Session-Id` 响应头）、`ping`、`tools/list`、`tools/call`；收到无 `id` 的 JSON-RPC 通知（例如 `notifications/initialized`）时返回 HTTP `202 Accepted` 空响应；支持 `DELETE /mcp/{role}/{actor}` 注销会话并返回 `204 No Content`。
+- **无状态协议处理**：支持 `POST /mcp/{role}/{actor}` 处理 `initialize`（返回随机生成的 `Mcp-Session-Id` 响应头以兼容 Streamable HTTP 客户端，服务端不校验或持久化会话状态）、`ping`、`tools/list`、`tools/call`；收到无 `id` 的 JSON-RPC 通知（例如 `notifications/initialized`）时返回 HTTP `202 Accepted` 空响应；收到 `DELETE /mcp/{role}/{actor}` 时直接返回 `204 No Content`。
 - **`wait_for_triage` 等待时间与进度推送**：当请求头包含 `Accept: text/event-stream` 且调用参数带有 `_meta.progressToken` 时，`wait_for_triage` 会通过 SSE 推送投票进度并在达标时即时唤醒返回结果。由于 `wait_for_triage` 会在条件满足时立刻结束调用，如果当前 Agent Harness 支持根据工具返回提前唤醒模型，建议把 `timeout_sec` 设为当前 Harness 允许的最大工具等待时间以减少无谓轮询；如果不支持提前唤醒或不确定，保持默认或至少设为 `90` 秒即可。
 
 ## CLI 命令与人工操作保护
