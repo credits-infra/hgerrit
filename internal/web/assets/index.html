@@ -191,7 +191,7 @@
     .container > *, .grid-two > * { min-width: 0; }
     .grid-two {
       display: grid;
-      grid-template-columns: minmax(320px, 1fr) minmax(360px, 1.3fr);
+      grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
       gap: 16px;
     }
     @media (max-width: 960px) {
@@ -307,6 +307,23 @@
     tr.change-row { cursor: pointer; }
     tr.change-row:hover td { background: var(--color-info-bg); }
     tr.needs-human-row:hover td { background: #ffe4e0; }
+    .votes-table th:nth-child(1),
+    .votes-table td:nth-child(1),
+    .votes-table th:nth-child(2),
+    .votes-table td:nth-child(2),
+    .votes-table th:nth-child(3),
+    .votes-table td:nth-child(3),
+    .votes-table th:nth-child(4),
+    .votes-table td:nth-child(4),
+    .votes-table th:nth-child(6),
+    .votes-table td:nth-child(6) {
+      white-space: nowrap;
+    }
+    .votes-table td:nth-child(5) {
+      min-width: 180px;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
     .subject-link {
       color: var(--color-text);
       font-weight: 600;
@@ -577,19 +594,21 @@
       <div class="grid-two">
         <section class="card" aria-labelledby="votes-heading">
           <h2 id="votes-heading" class="card-title">Votes Matrix</h2>
-          <table>
-            <thead>
-              <tr>
-                <th>PS</th>
-                <th>Actor</th>
-                <th>Axis</th>
-                <th>Score</th>
-                <th>Note</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody id="votes-body"></tbody>
-          </table>
+          <div tabindex="0" role="region" aria-labelledby="votes-heading" class="table-wrapper">
+            <table class="votes-table">
+              <thead>
+                <tr>
+                  <th>PS</th>
+                  <th>Actor</th>
+                  <th>Axis</th>
+                  <th>Score</th>
+                  <th>Note</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="votes-body"></tbody>
+            </table>
+          </div>
         </section>
 
         <section class="card" aria-labelledby="runs-heading">
@@ -647,6 +666,7 @@
       let activeChangeID = '';
       let lastHeaderChangeKey = '';
       let lastHeaderCurrentPS = 0;
+      let diffRequestSeq = 0;
       let aggregatedChanges = [];
       let searchQuery = '';
       let sseSource = null;
@@ -896,7 +916,8 @@
           </tr>`;
         }
         for (const r of runs) {
-          if (r.ps_num === currentPS && r.driver !== 'verified' && !r.skipped && r.status !== 'DONE') {
+          const hasReviewVote = votes.some((v) => v.ps_num === r.ps_num && v.actor === r.actor && v.axis === 'Code-Review');
+          if (r.ps_num === currentPS && r.driver !== 'verified' && !r.skipped && r.status !== 'DONE' && !hasReviewVote) {
             html += `<tr>
               <td class="mono">PS${r.ps_num}</td>
               <td class="mono">${escapeHTML(r.actor)}</td>
@@ -1098,10 +1119,20 @@
       }
 
       async function loadDiff() {
+        const reqSeq = ++diffRequestSeq;
         const fromPS = document.getElementById('from-ps').value || '0';
         const toPS = document.getElementById('to-ps').value || '0';
         const container = document.getElementById('diff-container');
-        const data = await fetchJSON(`${apiBase()}/diff?from=${fromPS}&to=${toPS}&stats_only=1`);
+        container.innerHTML = '<div style="color: var(--color-text-secondary);">Loading diff...</div>';
+        let data;
+        try {
+          data = await fetchJSON(`${apiBase()}/diff?from=${fromPS}&to=${toPS}&stats_only=1`);
+        } catch (err) {
+          if (reqSeq !== diffRequestSeq) return;
+          container.innerHTML = `<div style="color: #cf1322;">Failed to load diff: ${escapeHTML(err.message)}</div>`;
+          return;
+        }
+        if (reqSeq !== diffRequestSeq) return;
         const stats = data.stats || [];
         if (stats.length === 0) {
           container.innerHTML = '<div style="color: var(--color-text-secondary);">No diff available for selected patchsets.</div>';
@@ -1343,6 +1374,7 @@
         sseSource.addEventListener('log', (e) => {
           const ge = JSON.parse(e.data);
           const ev = ge.event || {};
+          if (ge.repo_id !== activeRepoID || ev.change_id !== activeChangeID) return;
           const key = `${ge.repo_id}:${ev.change_id}:${ev.patchset}:${ev.actor}`;
           const next = (liveLogs.get(key) || '') + (ev.data?.text || '');
           liveLogs.set(key, next);
@@ -1356,6 +1388,12 @@
           sseSource.addEventListener(evType, (e) => {
             const ge = JSON.parse(e.data);
             const ev = ge.event || {};
+            if (evType === 'run_status') {
+              const st = String(ev.data?.status || '').toUpperCase();
+              if (st === 'DONE' || st === 'FAILED' || st === 'SKIPPED') {
+                liveLogs.delete(`${ge.repo_id}:${ev.change_id}:${ev.patchset}:${ev.actor}`);
+              }
+            }
             if (evType === 'state' && ev.data?.state === 'NEEDS_HUMAN') {
               showCrossRepoAlert(ge.repo_id, ge.repo_name, ev.change_id);
             }
@@ -1372,6 +1410,7 @@
 
       async function navigate() {
         document.getElementById('status-banner').classList.remove('show');
+        liveLogs.clear();
         const route = parseHashRoute();
         if (route) {
           activeRepoID = route.repoID;

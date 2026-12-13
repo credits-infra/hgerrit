@@ -2,7 +2,9 @@ package web
 
 import (
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -10,10 +12,44 @@ import (
 )
 
 func (s *Server) mountDaemonRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("/api/changes", s.handleDaemonChangesList)
-	mux.HandleFunc("/api/events", s.handleDaemonEvents)
-	mux.HandleFunc("/api/repos/", s.handleDaemonReposAPI)
+	mux.HandleFunc("/api/changes", requireLoopbackAPI(s.handleDaemonChangesList))
+	mux.HandleFunc("/api/events", requireLoopbackAPI(s.handleDaemonEvents))
+	mux.HandleFunc("/api/repos/", requireLoopbackAPI(s.handleDaemonReposAPI))
 	mux.HandleFunc("/mcp/", s.handleMCP)
+}
+
+func requireLoopbackAPI(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !isLoopbackHTTPRequestHost(r.Host) {
+			writeJSONError(w, http.StatusForbidden, "non-loopback Host header is not allowed")
+			return
+		}
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+			u, err := url.Parse(origin)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !isLoopbackHostName(u.Hostname()) {
+				writeJSONError(w, http.StatusForbidden, "non-loopback Origin header is not allowed")
+				return
+			}
+		}
+		next(w, r)
+	}
+}
+
+func isLoopbackHTTPRequestHost(hostHeader string) bool {
+	if hostHeader == "" {
+		return true
+	}
+	host := hostHeader
+	if strings.HasPrefix(host, "[") {
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		} else {
+			host = strings.Trim(host, "[]")
+		}
+	} else if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return isLoopbackHostName(host)
 }
 
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {

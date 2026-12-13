@@ -512,7 +512,41 @@ func TestDaemonServerOnDemandDiffMCPMountAndAssetChecks(t *testing.T) {
 		t.Fatalf("unexpected /mcp/reviewer/pi response: %d %s", mcpResp.StatusCode, string(mcpBody))
 	}
 
-	// 4. Embedded UI checks: hides subagent runs, uses stats_only + per-file diff, responsive CSS.
+	// 3b. /api/* rejects non-loopback Host and cross-site Origin, while allowing loopback Origin.
+	badHostReq, _ := http.NewRequest(http.MethodGet, baseURL+"/api/changes", nil)
+	badHostReq.Host = "evil.example:18080"
+	badHostResp, err := http.DefaultClient.Do(badHostReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badHostResp.Body.Close()
+	if badHostResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-loopback Host on /api/changes, got %d", badHostResp.StatusCode)
+	}
+
+	badOriginReq, _ := http.NewRequest(http.MethodGet, baseURL+"/api/changes", nil)
+	badOriginReq.Header.Set("Origin", "https://evil.example")
+	badOriginResp, err := http.DefaultClient.Do(badOriginReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badOriginResp.Body.Close()
+	if badOriginResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-site Origin on /api/changes, got %d", badOriginResp.StatusCode)
+	}
+
+	okOriginReq, _ := http.NewRequest(http.MethodGet, baseURL+"/api/changes", nil)
+	okOriginReq.Header.Set("Origin", baseURL)
+	okOriginResp, err := http.DefaultClient.Do(okOriginReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	okOriginResp.Body.Close()
+	if okOriginResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for loopback Origin on /api/changes, got %d", okOriginResp.StatusCode)
+	}
+
+	// 4. Embedded UI checks: hides subagent runs, uses stats_only + per-file diff, 2:1 grid, diffRequestSeq, liveLogs pruning.
 	rootResp, err := http.Get(baseURL + "/")
 	if err != nil {
 		t.Fatal(err)
@@ -520,7 +554,7 @@ func TestDaemonServerOnDemandDiffMCPMountAndAssetChecks(t *testing.T) {
 	htmlBytes, _ := io.ReadAll(rootResp.Body)
 	rootResp.Body.Close()
 	html := string(htmlBytes)
-	for _, want := range []string{`r.driver !== 'subagent'`, `stats_only=1`, `toggle-file-diff-btn`, `overflow-x: auto`, `min-width: 0`, `lastHeaderChangeKey`} {
+	for _, want := range []string{`r.driver !== 'subagent'`, `stats_only=1`, `toggle-file-diff-btn`, `overflow-x: auto`, `min-width: 0`, `lastHeaderChangeKey`, `minmax(0, 2fr) minmax(0, 1fr)`, `votes-table`, `diffRequestSeq`, `liveLogs.clear()`} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("embedded index.html missing expected UI behavior %q", want)
 		}

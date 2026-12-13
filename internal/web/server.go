@@ -85,14 +85,18 @@ func validateLoopbackListenAddr(addr string) error {
 	if err != nil {
 		return fmt.Errorf("invalid listen address %q: %w", addr, err)
 	}
-	if strings.EqualFold(host, "localhost") {
-		return nil
-	}
-	ip := net.ParseIP(host)
-	if ip != nil && ip.IsLoopback() {
+	if isLoopbackHostName(host) {
 		return nil
 	}
 	return fmt.Errorf("daemon web UI must bind to a loopback address (127.0.0.1, ::1, localhost), got %q", addr)
+}
+
+func isLoopbackHostName(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func generateToken() (string, error) {
