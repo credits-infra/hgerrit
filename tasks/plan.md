@@ -94,7 +94,7 @@ cmd/hgerrit
 
 #### Wave 3: 多仓库 Gerrit Web UI 与端到端验收（串行）
 - [x] Task 5.6: 升级离线单文件 `index.html`（Changes 聚合首页、Search Filter、快捷筛选芯片、全局 SSE 告警），同步 `docs/web-ui.md`
-- [ ] Task 5.7: 升级 `internal/parity`（基于 UDS Daemon 对拍）、新增 `internal/e2e_test.go` V1.2 多仓库端到端测试并更新 `README.md`（Checkpoint 5C）
+- [x] Task 5.7: 升级 `internal/parity`（基于 UDS Daemon 对拍）、新增 `internal/e2e_test.go` V1.2 多仓库端到端测试并更新 `README.md`（Checkpoint 5C）
 
 ### V1.2 风险与缓解
 

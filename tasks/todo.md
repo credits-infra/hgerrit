@@ -335,17 +335,17 @@
 ### Task 5.7: UDS Daemon Parity Tests, V1.2 Multi-Repo E2E Tests & `README.md`
 **Description:** Update `internal/parity/parity_test.go` to run dual-channel parity through a test UDS Daemon, add `TestE2EV12MultiRepoDaemonFlow` in `internal/e2e_test.go`, and update `README.md`.
 **Acceptance criteria:**
-- [ ] CLI thin client and MCP proxy produce identical payloads, SQLite snapshots, and Git trees via UDS Daemon
-- [ ] E2E covers colliding repo basenames, `NEEDS_HUMAN` pinning, Cookie-only override, and `repos.json` restart pruning
-- [ ] `README.md` and `docs/*.md` pass `document-style-guard` check
+- [x] CLI thin client and MCP proxy produce identical payloads, SQLite snapshots, and Git trees via UDS Daemon
+- [x] E2E covers colliding repo basenames, `NEEDS_HUMAN` pinning, Cookie-only override, and `repos.json` restart pruning
+- [x] `README.md` and `docs/*.md` pass `document-style-guard` check
 **Verification:**
-- [ ] `go test -race -count=1 ./... && go vet ./... && go build -o /tmp/hgerrit ./cmd/hgerrit`
+- [x] `go test -race -count=1 ./... && go vet ./... && go build -o /tmp/hgerrit ./cmd/hgerrit`
 **Dependencies:** Tasks 5.3, 5.4, 5.6
 **Files likely touched:** `internal/parity/parity_test.go`, `internal/e2e_test.go`, `README.md`, `tasks/todo.md`
 **Estimated scope:** Small (4 files)
 
 ### Checkpoint 5C: V1.2 Release Readiness
-- [ ] `go test -race -count=1 ./...` passes
-- [ ] `go vet ./...` passes
-- [ ] `document-style-guard` grep check returns empty across `docs/`, `README.md`, and `tasks/plan.md`
-- [ ] `git log` confirms every V1.2 commit carries `-s`, `Model:`, and `Harness:` trailers
+- [x] `go test -race -count=1 ./...` passes
+- [x] `go vet ./...` passes
+- [x] `document-style-guard` grep check returns empty across `docs/`, `README.md`, and `tasks/plan.md`
+- [x] `git log` confirms every V1.2 commit carries `-s`, `Model:`, and `Harness:` trailers
