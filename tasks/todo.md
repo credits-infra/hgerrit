@@ -283,11 +283,11 @@
 ### Task 5.3 (Wave 2 Parallel - Subagent A): MCP UDS daemon proxy (`internal/mcp`)
 **Description:** Add `internal/mcp/proxy.go` forwarding STDIO JSON-RPC requests over Daemon UDS with `notifications/progress` translation and add proxy tests in `internal/mcp/server_test.go`.
 **Acceptance criteria:**
-- [ ] `tools/list` and `tools/call` proxy cleanly through Daemon UDS with `HumanOnly` filtered
-- [ ] `wait_for_triage` forwards UDS progress frames as MCP `notifications/progress` with pure JSON-RPC stdout
-- [ ] `docs/cli-and-mcp.md` updated with MCP proxy mode
+- [x] `tools/list` and `tools/call` proxy cleanly through Daemon UDS with `HumanOnly` filtered
+- [x] `wait_for_triage` forwards UDS progress frames as MCP `notifications/progress` with pure JSON-RPC stdout
+- [x] `docs/cli-and-mcp.md` updated with MCP proxy mode
 **Verification:**
-- [ ] `go test -race -v ./internal/mcp/...`
+- [x] `go test -race -v ./internal/mcp/...`
 **Dependencies:** Task 5.2
 **Files likely touched:** `internal/mcp/proxy.go`, `internal/mcp/server_test.go`, `docs/cli-and-mcp.md`
 **Estimated scope:** Small (3 files)

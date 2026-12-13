@@ -28,8 +28,10 @@
 
 ## MCP 通道行为规范
 
-通过 `hgerrit mcp --role <role> --actor <actor>` 启动 STDIO JSON-RPC 2.0 服务端，内部日志全部写入 `stderr` 或 `.git/hgerrit/debug.log`，确保 `stdout` 仅输出合法 JSON-RPC 帧。
+通过 `hgerrit mcp serve --role <role> --actor <actor>`（兼容 `hgerrit mcp`）启动 STDIO JSON-RPC 2.0 服务端，内部日志全部写入 `stderr` 或 `.git/hgerrit/debug.log`，确保 `stdout` 仅输出合法 JSON-RPC 帧：
 
+- **默认 UDS 代理模式**：`internal/mcp/proxy.go` 携带当前 `cwd`（或 `--repo`）将 `tools/list` 与 `tools/call` 请求转发至 Daemon UDS，不直接打开本地数据库；接收到流式 `progress` 帧后实时转换为 MCP `notifications/progress` 输出。
+- **独立兜底模式（`--standalone`）**：本地直连 `.git/hgerrit/state.db` 运行，用于未启动 Daemon 时的单次离线调用。
 - **动态工具裁剪**：`tools/list` 仅暴露当前 `--role` 获准调用且非 `HumanOnly` 的 Action。
 - **有界长轮询**：`wait_for_triage` 默认等待 `90` 秒；若调用参数携带 `_meta.progressToken`，期间投票数变化时持续发送 `notifications/progress`；到达可裁决状态立即返回 `TriageInbox`，超时则安全返回 `ready: false` 与 `next_poll_hint`。
 
