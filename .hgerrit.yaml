@@ -1,5 +1,5 @@
-quorum: 3
-max_rounds: 3
+quorum: 2
+max_rounds: 4
 reviewer_mutual_visibility: false
 
 diff_exclude:
@@ -12,7 +12,7 @@ verified:
   - "go test ./..."
 
 reviewers:
-  - actor: "pi"
+  - actor: "pi-deepseek4-1"
     driver: "exec"
     timeout_sec: 600
     cmd:
@@ -23,7 +23,7 @@ reviewers:
       - "--model"
       - "deepseek/deepseek-v4.1-flash"
       - "--tools"
-      - "read,grep,find,ls,mcp__*"
+      - "read,grep,find,ls,mcp__hgerrit_ds4_1__*"
       - "-p"
       - >-
         Review change {{.ChangeID}} patchset {{.Patchset}} as reviewer {{.Actor}}.
@@ -32,11 +32,26 @@ reviewers:
         Focus on real bugs, concurrency/lifecycle races, security boundaries, protocol/API edge cases, and regressions in the changed files.
         Do not modify files. File concise, actionable threads with exact file paths and line numbers, then submit your final vote (-2, -1, +1, or +2).
 
-  - actor: "neon"
-    driver: "subagent"
+  - actor: "pi-glm5-3"
+    driver: "exec"
+    timeout_sec: 600
+    cmd:
+      - "pi"
+      - "--no-session"
+      - "--provider"
+      - "commandcode"
+      - "--model"
+      - "z-ai/glm-5.3-flash"
+      - "--tools"
+      - "read,grep,find,ls,mcp__hgerrit_glm5_3__*"
+      - "-p"
+      - >-
+        Review change {{.ChangeID}} patchset {{.Patchset}} as reviewer {{.Actor}}.
+        Working directory is {{.Worktree}}.
+        Always pass cwd="{{.Worktree}}" when calling hgerrit MCP tools (get_inbox, get_file_diff, add_thread, reply_thread, vote).
+        Focus on real bugs, concurrency/lifecycle races, security boundaries, protocol/API edge cases, and regressions in the changed files.
+        Do not modify files. File concise, actionable threads with exact file paths and line numbers, then submit your final vote (-2, -1, +1, or +2).
 
-  - actor: "hydrogen"
-    driver: "subagent"
 
 hooks:
   on_triage_ready: []
