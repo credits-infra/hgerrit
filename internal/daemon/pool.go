@@ -112,6 +112,31 @@ func (re *RepoEngine) Release() {
 	re.activeOps.Add(-1)
 }
 
+func (re *RepoEngine) reloadConfig(ctx context.Context) error {
+	if !re.Engine.NeedsConfigReload() {
+		return nil
+	}
+
+	re.writeMu.Lock()
+	defer re.writeMu.Unlock()
+
+	changed, err := re.Engine.ReloadConfig()
+	if err != nil {
+		return err
+	}
+	if !changed && !re.Engine.PendingConfigReeval() {
+		return nil
+	}
+
+	reevalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := re.Engine.ReevaluateInReviewChanges(reevalCtx); err != nil {
+		return nil
+	}
+	re.Engine.ClearConfigReevalPending()
+	return nil
+}
+
 // InvokeJSON executes an action against this repository, serializing mutating actions.
 func (re *RepoEngine) InvokeJSON(ctx context.Context, inv actions.Invocation, actionName string, raw json.RawMessage) (any, error) {
 	re.Acquire()
@@ -264,6 +289,10 @@ func (p *Pool) GetOrLoadAcquired(ctx context.Context, dir string) (*RepoEngine, 
 	if re, ok := p.engines[gitCommonDir]; ok {
 		re.Acquire()
 		p.mu.RUnlock()
+		if err := re.reloadConfig(ctx); err != nil {
+			re.Release()
+			return nil, nil, err
+		}
 		return re, re.Release, nil
 	}
 	p.mu.RUnlock()
@@ -276,6 +305,10 @@ func (p *Pool) GetOrLoadAcquired(ctx context.Context, dir string) (*RepoEngine, 
 	if re, ok := p.engines[gitCommonDir]; ok {
 		re.Acquire()
 		p.mu.Unlock()
+		if err := re.reloadConfig(ctx); err != nil {
+			re.Release()
+			return nil, nil, err
+		}
 		return re, re.Release, nil
 	}
 
@@ -340,6 +373,10 @@ func (p *Pool) GetByIDAcquired(ctx context.Context, repoID string) (*RepoEngine,
 	if re, ok := p.byID[repoID]; ok {
 		re.Acquire()
 		p.mu.RUnlock()
+		if err := re.reloadConfig(ctx); err != nil {
+			re.Release()
+			return nil, nil, err
+		}
 		return re, re.Release, nil
 	}
 	p.mu.RUnlock()
@@ -400,7 +437,8 @@ func (p *Pool) readRepoChanges(ctx context.Context, entry RepoEntry, repoName st
 
 	if mounted != nil {
 		defer mounted.activeOps.Add(-1)
-		return summarizeRepoChanges(ctx, mounted.Engine.Store, mounted.Engine.Config, entry.RepoID, repoName)
+		_ = mounted.reloadConfig(ctx)
+		return summarizeRepoChanges(ctx, mounted.Engine.Store, mounted.Engine.CurrentConfig(), entry.RepoID, repoName)
 	}
 
 	// Unmounted repo: open briefly without disturbing mounted pool or idle timers.

@@ -92,8 +92,9 @@ func serveChangeDiff(w http.ResponseWriter, r *http.Request, eng *core.Engine, c
 		fromRef = fromPatchset.RefName
 	}
 
+	cfg := eng.CurrentConfig()
 	if filePath := r.URL.Query().Get("file"); filePath != "" {
-		diffText, err := eng.Git.FileDiff(r.Context(), fromRef, toPatchset.RefName, filePath, eng.Config.DiffExclude)
+		diffText, err := eng.Git.FileDiff(r.Context(), fromRef, toPatchset.RefName, filePath, cfg.DiffExclude)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -107,7 +108,7 @@ func serveChangeDiff(w http.ResponseWriter, r *http.Request, eng *core.Engine, c
 		return
 	}
 
-	stats, err := eng.Git.DiffStat(r.Context(), fromRef, toPatchset.RefName, eng.Config.DiffExclude)
+	stats, err := eng.Git.DiffStat(r.Context(), fromRef, toPatchset.RefName, cfg.DiffExclude)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -122,7 +123,7 @@ func serveChangeDiff(w http.ResponseWriter, r *http.Request, eng *core.Engine, c
 		return
 	}
 
-	diffText, err := eng.Git.FullDiff(r.Context(), fromRef, toPatchset.RefName, eng.Config.DiffExclude)
+	diffText, err := eng.Git.FullDiff(r.Context(), fromRef, toPatchset.RefName, cfg.DiffExclude)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return

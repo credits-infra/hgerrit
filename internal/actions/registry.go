@@ -380,22 +380,16 @@ func (r *Registry) waitForTriage(ctx context.Context, inv Invocation, in *waitFo
 		if err != nil {
 			return WaitForTriageResult{}, false, err
 		}
-		votes, err := r.engine.Store.ListVotes(ctx, in.ChangeID)
+		voteCount, _, quorum, err := r.engine.QuorumProgress(ctx, ch.ID, ch.CurrentPS)
 		if err != nil {
 			return WaitForTriageResult{}, false, err
-		}
-		voteCount := 0
-		for _, v := range votes {
-			if v.PSNum == ch.CurrentPS && v.Axis == core.AxisCodeReview {
-				voteCount++
-			}
 		}
 
 		res := WaitForTriageResult{
 			ChangeID:      ch.ID,
 			State:         ch.State,
 			VotesReceived: voteCount,
-			Quorum:        r.engine.Config.Quorum,
+			Quorum:        quorum,
 		}
 		switch ch.State {
 		case core.StateTriage, core.StateNeedsHuman, core.StateLGTM, core.StateExecutorFixing:

@@ -216,3 +216,67 @@ func TestConfigHasReviewerAndActors(t *testing.T) {
 		t.Fatalf("ReviewerActors() = %v, want %v", got, wantActors)
 	}
 }
+
+func TestLoadWithFingerprintAndPrecedence(t *testing.T) {
+	repoRoot := t.TempDir()
+	gitCommon := filepath.Join(repoRoot, ".git")
+	if err := os.MkdirAll(filepath.Join(gitCommon, "hgerrit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg0, fp0, err := LoadWithFingerprint(repoRoot, gitCommon)
+	if err != nil {
+		t.Fatalf("default LoadWithFingerprint failed: %v", err)
+	}
+	if fp0 != "default" || cfg0.Quorum != DefaultQuorum {
+		t.Fatalf("unexpected default load: fp=%q cfg=%+v", fp0, cfg0)
+	}
+
+	rootPath := filepath.Join(repoRoot, ".hgerrit.yaml")
+	if err := os.WriteFile(rootPath, []byte("quorum: 2\nreviewers:\n  - actor: r1\n    driver: subagent\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg1, fp1, err := LoadWithFingerprint(repoRoot, gitCommon)
+	if err != nil {
+		t.Fatalf("root LoadWithFingerprint failed: %v", err)
+	}
+	if fp1 == fp0 || !cfg1.HasReviewer("r1") {
+		t.Fatalf("unexpected root load: fp=%q cfg=%+v", fp1, cfg1)
+	}
+
+	// Same byte length edit (r1 -> r2) must yield a distinct fingerprint.
+	if err := os.WriteFile(rootPath, []byte("quorum: 2\nreviewers:\n  - actor: r2\n    driver: subagent\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg2, fp2, err := LoadWithFingerprint(repoRoot, gitCommon)
+	if err != nil {
+		t.Fatalf("modified root LoadWithFingerprint failed: %v", err)
+	}
+	if fp2 == fp1 || !cfg2.HasReviewer("r2") || cfg2.HasReviewer("r1") {
+		t.Fatalf("expected fingerprint change on same-length edit: fp1=%q fp2=%q cfg=%+v", fp1, fp2, cfg2)
+	}
+
+	// Higher precedence file with identical contents must still change fingerprint due to path component.
+	gitPath := filepath.Join(gitCommon, "hgerrit", "config.yaml")
+	if err := os.WriteFile(gitPath, []byte("quorum: 2\nreviewers:\n  - actor: r2\n    driver: subagent\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, fp3, err := LoadWithFingerprint(repoRoot, gitCommon)
+	if err != nil {
+		t.Fatalf("git override LoadWithFingerprint failed: %v", err)
+	}
+	if fp3 == fp2 {
+		t.Fatalf("expected different fingerprint when precedence path switches: fp2=%q fp3=%q", fp2, fp3)
+	}
+
+	// Removing both returns to "default".
+	_ = os.Remove(gitPath)
+	_ = os.Remove(rootPath)
+	cfg4, fp4, err := LoadWithFingerprint(repoRoot, gitCommon)
+	if err != nil {
+		t.Fatalf("removed LoadWithFingerprint failed: %v", err)
+	}
+	if fp4 != "default" || cfg4.Quorum != DefaultQuorum {
+		t.Fatalf("expected default after removing config files: fp=%q cfg=%+v", fp4, cfg4)
+	}
+}

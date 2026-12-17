@@ -24,7 +24,8 @@ func (e *Engine) GetTriageInbox(ctx context.Context, changeID string) (TriageInb
 	if err != nil {
 		return TriageInbox{}, err
 	}
-	baseStats, err := e.Git.DiffStat(ctx, ch.BaseRef, ps.RefName, e.Config.DiffExclude)
+	cfg := e.CurrentConfig()
+	baseStats, err := e.Git.DiffStat(ctx, ch.BaseRef, ps.RefName, cfg.DiffExclude)
 	if err != nil {
 		return TriageInbox{}, err
 	}
@@ -32,7 +33,7 @@ func (e *Engine) GetTriageInbox(ctx context.Context, changeID string) (TriageInb
 	var interdiff []gitx.FileStat
 	if ch.CurrentPS > 1 {
 		if prevPS, prevErr := e.Store.GetPatchset(ctx, changeID, ch.CurrentPS-1); prevErr == nil {
-			interdiff, err = e.Git.DiffStat(ctx, prevPS.RefName, ps.RefName, e.Config.DiffExclude)
+			interdiff, err = e.Git.DiffStat(ctx, prevPS.RefName, ps.RefName, cfg.DiffExclude)
 			if err != nil {
 				return TriageInbox{}, err
 			}
@@ -63,7 +64,7 @@ func (e *Engine) GetTriageInbox(ctx context.Context, changeID string) (TriageInb
 		ReviewerRuns: runs,
 		VetoLocked:   vetoLocked,
 		VetoActors:   vetoActors,
-		MaxRounds:    e.Config.MaxRounds,
+		MaxRounds:    cfg.MaxRounds,
 	}, nil
 }
 
@@ -156,6 +157,7 @@ func (e *Engine) FinalizeTriage(ctx context.Context, actor, changeID string) (st
 	}
 
 	vetoLocked, _ := e.computeVetoLock(ctx, changeID, ch.CurrentPS)
+	cfg := e.CurrentConfig()
 
 	var nextState string
 	switch {
@@ -176,7 +178,7 @@ func (e *Engine) FinalizeTriage(ctx context.Context, actor, changeID string) (st
 				Status:      "OPEN",
 			})
 		}
-		if ch.Round >= e.Config.MaxRounds {
+		if ch.Round >= cfg.MaxRounds {
 			nextState = StateNeedsHuman
 		} else {
 			nextState = StateExecutorFixing
@@ -197,7 +199,7 @@ func (e *Engine) FinalizeTriage(ctx context.Context, actor, changeID string) (st
 		Actor:    actor,
 		Role:     RoleOrchestrator,
 		Action:   "finalize_triage",
-		Detail:   fmt.Sprintf("transitioned to %s (accept=%d dispute=%d veto=%v round=%d/%d)", nextState, len(acceptThreads), disputeCount, vetoLocked, ch.Round, e.Config.MaxRounds),
+		Detail:   fmt.Sprintf("transitioned to %s (accept=%d dispute=%d veto=%v round=%d/%d)", nextState, len(acceptThreads), disputeCount, vetoLocked, ch.Round, cfg.MaxRounds),
 	})
 
 	if nextState == StateNeedsHuman {
@@ -206,7 +208,7 @@ func (e *Engine) FinalizeTriage(ctx context.Context, actor, changeID string) (st
 		if psErr == nil {
 			wtPath = ps.WorktreePath
 		}
-		e.runHook(ctx, e.Config.Hooks.OnNeedsHuman, changeID, ch.CurrentPS, wtPath)
+		e.runHook(ctx, cfg.Hooks.OnNeedsHuman, changeID, ch.CurrentPS, wtPath)
 	}
 
 	return e.Store.GetChange(ctx, changeID)

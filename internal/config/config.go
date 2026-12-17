@@ -2,6 +2,8 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -64,11 +66,10 @@ func Default() *Config {
 	}
 }
 
-// Load reads configuration by precedence:
+// ReadEffective finds and reads the highest-precedence existing config file:
 // 1. <gitCommonDir>/hgerrit/config.yaml
 // 2. <repoRoot>/.hgerrit.yaml
-// 3. Built-in defaults
-func Load(repoRoot, gitCommonDir string) (*Config, error) {
+func ReadEffective(repoRoot, gitCommonDir string) (path string, data []byte, exists bool, err error) {
 	candidates := make([]string, 0, 2)
 	if gitCommonDir != "" {
 		candidates = append(candidates, filepath.Join(gitCommonDir, "hgerrit", "config.yaml"))
@@ -77,22 +78,52 @@ func Load(repoRoot, gitCommonDir string) (*Config, error) {
 		candidates = append(candidates, filepath.Join(repoRoot, ".hgerrit.yaml"))
 	}
 
-	for _, path := range candidates {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
+	for _, candidate := range candidates {
+		raw, readErr := os.ReadFile(candidate)
+		if readErr != nil {
+			if errors.Is(readErr, os.ErrNotExist) {
 				continue
 			}
-			return nil, fmt.Errorf("read config %s: %w", path, err)
+			return "", nil, false, fmt.Errorf("read config %s: %w", candidate, readErr)
 		}
-		cfg, err := Parse(data)
-		if err != nil {
-			return nil, fmt.Errorf("parse config %s: %w", path, err)
-		}
-		return cfg, nil
+		return candidate, raw, true, nil
 	}
+	return "", nil, false, nil
+}
 
-	return Default(), nil
+// Fingerprint computes a content and precedence fingerprint for an effective config state.
+func Fingerprint(path string, data []byte, exists bool) string {
+	if !exists {
+		return "default"
+	}
+	sum := sha256.Sum256(data)
+	return path + "\x00" + hex.EncodeToString(sum[:])
+}
+
+// LoadWithFingerprint reads configuration by precedence and returns its fingerprint.
+func LoadWithFingerprint(repoRoot, gitCommonDir string) (*Config, string, error) {
+	path, data, exists, err := ReadEffective(repoRoot, gitCommonDir)
+	if err != nil {
+		return nil, "", err
+	}
+	fp := Fingerprint(path, data, exists)
+	if !exists {
+		return Default(), fp, nil
+	}
+	cfg, err := Parse(data)
+	if err != nil {
+		return nil, "", fmt.Errorf("parse config %s: %w", path, err)
+	}
+	return cfg, fp, nil
+}
+
+// Load reads configuration by precedence:
+// 1. <gitCommonDir>/hgerrit/config.yaml
+// 2. <repoRoot>/.hgerrit.yaml
+// 3. Built-in defaults
+func Load(repoRoot, gitCommonDir string) (*Config, error) {
+	cfg, _, err := LoadWithFingerprint(repoRoot, gitCommonDir)
+	return cfg, err
 }
 
 // Parse decodes YAML bytes into a validated Config with defaults applied.

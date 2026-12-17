@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/endcredits/hgerrit/internal/config"
 	"github.com/endcredits/hgerrit/internal/gitx"
 	"github.com/endcredits/hgerrit/internal/runner"
 	"github.com/endcredits/hgerrit/internal/store"
@@ -17,14 +18,15 @@ func (e *Engine) ValidateReviewerActor(actor string) error {
 	if strings.TrimSpace(actor) == "" {
 		return errors.New("reviewer actor must not be empty")
 	}
-	if e.Config != nil && e.Config.HasReviewer(actor) {
+	cfg := e.CurrentConfig()
+	if cfg.HasReviewer(actor) {
 		return nil
 	}
 	repo := "<unknown>"
 	if e.Git != nil && e.Git.RepoRoot != "" {
 		repo = e.Git.RepoRoot
 	}
-	configured := e.Config.ReviewerActors()
+	configured := cfg.ReviewerActors()
 	roster := "none"
 	if len(configured) > 0 {
 		roster = strings.Join(configured, ", ")
@@ -47,7 +49,8 @@ func (e *Engine) GetInbox(ctx context.Context, actor, changeID string) (Reviewer
 		return ReviewerInbox{}, err
 	}
 
-	baseStats, err := e.Git.DiffStat(ctx, ch.BaseRef, ps.RefName, e.Config.DiffExclude)
+	cfg := e.CurrentConfig()
+	baseStats, err := e.Git.DiffStat(ctx, ch.BaseRef, ps.RefName, cfg.DiffExclude)
 	if err != nil {
 		return ReviewerInbox{}, err
 	}
@@ -56,7 +59,7 @@ func (e *Engine) GetInbox(ctx context.Context, actor, changeID string) (Reviewer
 	if ch.CurrentPS > 1 {
 		prevPS, prevErr := e.Store.GetPatchset(ctx, changeID, ch.CurrentPS-1)
 		if prevErr == nil {
-			interdiff, err = e.Git.DiffStat(ctx, prevPS.RefName, ps.RefName, e.Config.DiffExclude)
+			interdiff, err = e.Git.DiffStat(ctx, prevPS.RefName, ps.RefName, cfg.DiffExclude)
 			if err != nil {
 				return ReviewerInbox{}, err
 			}
@@ -69,7 +72,7 @@ func (e *Engine) GetInbox(ctx context.Context, actor, changeID string) (Reviewer
 	}
 
 	var visible []ThreadWithReplies
-	if e.Config.ReviewerMutualVisibility {
+	if cfg.ReviewerMutualVisibility {
 		visible = allThreads
 	} else {
 		for _, th := range allThreads {
@@ -122,7 +125,8 @@ func (e *Engine) GetFileDiff(ctx context.Context, changeID, filePath string, fro
 		fromRef = fromPatchset.RefName
 	}
 
-	return e.Git.FileDiff(ctx, fromRef, toPatchset.RefName, filePath, e.Config.DiffExclude)
+	cfg := e.CurrentConfig()
+	return e.Git.FileDiff(ctx, fromRef, toPatchset.RefName, filePath, cfg.DiffExclude)
 }
 
 // AddThread creates a line-level review thread on the active patchset.
@@ -307,51 +311,110 @@ func (e *Engine) SkipReviewer(ctx context.Context, actor, changeID, targetActor 
 	return ch, nil
 }
 
-func (e *Engine) checkAndAdvanceQuorum(ctx context.Context, ch store.Change) (store.Change, error) {
-	runs, err := e.Store.ListReviewerRuns(ctx, ch.ID, ch.CurrentPS)
+// QuorumProgress computes valid Code-Review votes from currently configured, non-skipped reviewers,
+// the number of active configured reviewers with runs on psNum, and the repository quorum threshold.
+func (e *Engine) QuorumProgress(ctx context.Context, changeID string, psNum int) (validVotes, activeConfigured, quorum int, err error) {
+	return e.quorumProgressWithConfig(ctx, e.CurrentConfig(), changeID, psNum)
+}
+
+func (e *Engine) activeValidCodeReviewVotes(ctx context.Context, cfg *config.Config, changeID string, psNum int) (validVotes []store.Vote, activeConfigured int, err error) {
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	runs, err := e.Store.ListReviewerRuns(ctx, changeID, psNum)
 	if err != nil {
-		return ch, err
+		return nil, 0, err
 	}
 	skippedSet := make(map[string]bool)
-	activeConfigured := 0
 	for _, r := range runs {
 		if r.Driver == "verified" {
 			continue
 		}
 		if r.Skipped {
 			skippedSet[r.Actor] = true
-		} else {
+		} else if cfg.HasReviewer(r.Actor) {
 			activeConfigured++
 		}
 	}
 
-	votes, err := e.Store.ListVotes(ctx, ch.ID)
+	votes, err := e.Store.ListVotes(ctx, changeID)
+	if err != nil {
+		return nil, activeConfigured, err
+	}
+	for _, v := range votes {
+		if v.PSNum == psNum && v.Axis == AxisCodeReview && !skippedSet[v.Actor] && cfg.HasReviewer(v.Actor) {
+			validVotes = append(validVotes, v)
+		}
+	}
+	return validVotes, activeConfigured, nil
+}
+
+func (e *Engine) quorumProgressWithConfig(ctx context.Context, cfg *config.Config, changeID string, psNum int) (validVotes, activeConfigured, quorum int, err error) {
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	votes, activeConfigured, err := e.activeValidCodeReviewVotes(ctx, cfg, changeID, psNum)
+	if err != nil {
+		return 0, activeConfigured, cfg.Quorum, err
+	}
+	return len(votes), activeConfigured, cfg.Quorum, nil
+}
+
+func (e *Engine) checkAndAdvanceQuorum(ctx context.Context, ch store.Change) (store.Change, error) {
+	cur, err := e.Store.GetChange(ctx, ch.ID)
 	if err != nil {
 		return ch, err
 	}
-	validVotes := 0
-	for _, v := range votes {
-		if v.PSNum == ch.CurrentPS && v.Axis == AxisCodeReview && !skippedSet[v.Actor] {
-			validVotes++
-		}
+	if cur.State != StateInReview || cur.CurrentPS < 1 {
+		return cur, nil
 	}
 
-	quorumReached := validVotes >= e.Config.Quorum || (activeConfigured > 0 && validVotes > 0 && validVotes >= activeConfigured)
+	cfg := e.CurrentConfig()
+	validVotes, activeConfigured, quorum, err := e.quorumProgressWithConfig(ctx, cfg, cur.ID, cur.CurrentPS)
+	if err != nil {
+		return cur, err
+	}
+
+	quorumReached := validVotes >= quorum || (activeConfigured > 0 && validVotes > 0 && validVotes >= activeConfigured)
 	if !quorumReached {
-		return ch, nil
+		return cur, nil
 	}
 
-	if err := e.Store.UpdateChangeState(ctx, ch.ID, StateTriage, ch.Round, ch.CurrentPS); err != nil {
-		return ch, err
+	if err := e.Store.UpdateChangeState(ctx, cur.ID, StateTriage, cur.Round, cur.CurrentPS); err != nil {
+		return cur, err
 	}
-	e.publishState(ch.ID, StateTriage, ch.CurrentPS)
+	e.publishState(cur.ID, StateTriage, cur.CurrentPS)
 
-	ps, psErr := e.Store.GetPatchset(ctx, ch.ID, ch.CurrentPS)
+	ps, psErr := e.Store.GetPatchset(ctx, cur.ID, cur.CurrentPS)
 	wtPath := ""
 	if psErr == nil {
 		wtPath = ps.WorktreePath
 	}
-	e.runHook(ctx, e.Config.Hooks.OnTriageReady, ch.ID, ch.CurrentPS, wtPath)
+	e.runHook(ctx, cfg.Hooks.OnTriageReady, cur.ID, cur.CurrentPS, wtPath)
 
-	return e.Store.GetChange(ctx, ch.ID)
+	return e.Store.GetChange(ctx, cur.ID)
+}
+
+// ReevaluateInReviewChanges re-evaluates quorum for all active IN_REVIEW changes under the current config,
+// logging per-change errors and continuing so one failing row does not block remaining changes.
+func (e *Engine) ReevaluateInReviewChanges(ctx context.Context) error {
+	if e == nil || e.Store == nil {
+		return nil
+	}
+	changes, err := e.Store.ListChanges(ctx)
+	if err != nil {
+		e.logf("hgerrit: re-evaluate IN_REVIEW changes failed: %v", err)
+		return err
+	}
+	var errs []error
+	for _, ch := range changes {
+		if ch.State != StateInReview || ch.CurrentPS < 1 {
+			continue
+		}
+		if _, err := e.checkAndAdvanceQuorum(ctx, ch); err != nil {
+			e.logf("hgerrit: re-evaluate change %s failed: %v", ch.ID, err)
+			errs = append(errs, fmt.Errorf("change %s: %w", ch.ID, err))
+		}
+	}
+	return errors.Join(errs...)
 }

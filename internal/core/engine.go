@@ -18,18 +18,149 @@ import (
 	"github.com/endcredits/hgerrit/internal/store"
 )
 
+const defaultHookTimeout = 60 * time.Second
+
 // Engine coordinates git snapshots, SQLite state transitions, and subprocess runs.
 type Engine struct {
-	Config *config.Config
 	Git    *gitx.Client
 	Store  *store.Store
 	Broker *runner.Broker
 	// Logf receives diagnostic/security log entries; defaults to log.Printf when nil.
 	Logf func(format string, args ...any)
 
-	mcpMu      sync.RWMutex
-	mcpBaseURL string
-	wg         sync.WaitGroup
+	reloadMu sync.Mutex
+	configMu sync.RWMutex
+	// config must be treated as immutable once stored; replace via SetConfig or ReloadConfig.
+	config            *config.Config
+	configFingerprint string
+	autoReloadConfig  bool
+	pendingReeval     bool
+	mcpMu             sync.RWMutex
+	mcpBaseURL        string
+	closeMu           sync.Mutex
+	closed            bool
+	closeCtx          context.Context
+	closeCancel       context.CancelFunc
+	hookTimeout       time.Duration
+	wg                sync.WaitGroup
+}
+
+// CurrentConfig returns the active configuration snapshot in a race-free manner.
+func (e *Engine) CurrentConfig() *config.Config {
+	if e == nil {
+		return config.Default()
+	}
+	e.configMu.RLock()
+	cfg := e.config
+	e.configMu.RUnlock()
+	if cfg == nil {
+		return config.Default()
+	}
+	return cfg
+}
+
+// SetConfig atomically replaces the active configuration snapshot.
+// Callers must treat the passed *config.Config as immutable after calling SetConfig.
+func (e *Engine) SetConfig(cfg *config.Config) {
+	if e == nil {
+		return
+	}
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	e.configMu.Lock()
+	e.config = cfg
+	e.configMu.Unlock()
+}
+
+// NeedsConfigReload reports whether disk configuration differs from the active fingerprint
+// or a previous config change still has pending IN_REVIEW reconciliation.
+func (e *Engine) NeedsConfigReload() bool {
+	if e == nil || e.Git == nil {
+		return false
+	}
+	e.configMu.RLock()
+	autoReload := e.autoReloadConfig
+	prevFP := e.configFingerprint
+	pending := e.pendingReeval
+	e.configMu.RUnlock()
+	if !autoReload {
+		return false
+	}
+	if pending {
+		return true
+	}
+	path, data, exists, err := config.ReadEffective(e.Git.RepoRoot, e.Git.GitCommonDir)
+	if err != nil {
+		return true
+	}
+	return config.Fingerprint(path, data, exists) != prevFP
+}
+
+// PendingConfigReeval reports whether an applied config reload still awaits IN_REVIEW reconciliation.
+func (e *Engine) PendingConfigReeval() bool {
+	if e == nil {
+		return false
+	}
+	e.configMu.RLock()
+	defer e.configMu.RUnlock()
+	return e.pendingReeval
+}
+
+// ClearConfigReevalPending clears the pending IN_REVIEW reconciliation flag after a successful pass.
+func (e *Engine) ClearConfigReevalPending() {
+	if e == nil {
+		return
+	}
+	e.configMu.Lock()
+	e.pendingReeval = false
+	e.configMu.Unlock()
+}
+
+// ReloadConfig checks effective configuration on disk and atomically updates Engine.config when changed.
+func (e *Engine) ReloadConfig() (bool, error) {
+	if e == nil || e.Git == nil {
+		return false, nil
+	}
+	e.reloadMu.Lock()
+	defer e.reloadMu.Unlock()
+
+	e.configMu.RLock()
+	autoReload := e.autoReloadConfig
+	prevFP := e.configFingerprint
+	e.configMu.RUnlock()
+	if !autoReload {
+		return false, nil
+	}
+
+	path, data, exists, err := config.ReadEffective(e.Git.RepoRoot, e.Git.GitCommonDir)
+	if err != nil {
+		e.logf("hgerrit: config reload failed for repo %s: %v", e.Git.RepoRoot, err)
+		return false, err
+	}
+	fp := config.Fingerprint(path, data, exists)
+	if fp == prevFP {
+		return false, nil
+	}
+
+	var next *config.Config
+	if !exists {
+		next = config.Default()
+	} else {
+		next, err = config.Parse(data)
+		if err != nil {
+			parseErr := fmt.Errorf("parse config %s: %w", path, err)
+			e.logf("hgerrit: config reload failed for repo %s: %v", e.Git.RepoRoot, parseErr)
+			return false, parseErr
+		}
+	}
+
+	e.configMu.Lock()
+	e.config = next
+	e.configFingerprint = fp
+	e.pendingReeval = true
+	e.configMu.Unlock()
+	return true, nil
 }
 
 func (e *Engine) logf(format string, args ...any) {
@@ -60,7 +191,7 @@ func OpenEngine(dir string) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := config.Load(gitClient.RepoRoot, gitClient.GitCommonDir)
+	cfg, fp, err := config.LoadWithFingerprint(gitClient.RepoRoot, gitClient.GitCommonDir)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +199,10 @@ func OpenEngine(dir string) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewEngine(cfg, gitClient, st, runner.NewBroker()), nil
+	eng := NewEngine(cfg, gitClient, st, runner.NewBroker())
+	eng.configFingerprint = fp
+	eng.autoReloadConfig = true
+	return eng, nil
 }
 
 // NewEngine constructs an Engine from explicit dependencies.
@@ -79,11 +213,14 @@ func NewEngine(cfg *config.Config, gitClient *gitx.Client, st *store.Store, brok
 	if broker == nil {
 		broker = runner.NewBroker()
 	}
+	closeCtx, closeCancel := context.WithCancel(context.Background())
 	return &Engine{
-		Config: cfg,
-		Git:    gitClient,
-		Store:  st,
-		Broker: broker,
+		config:      cfg,
+		Git:         gitClient,
+		Store:       st,
+		Broker:      broker,
+		closeCtx:    closeCtx,
+		closeCancel: closeCancel,
 	}
 }
 
@@ -92,8 +229,15 @@ func (e *Engine) Wait() {
 	e.wg.Wait()
 }
 
-// Close waits for background runners and closes the SQLite store.
+// Close cancels background hooks, waits for background runners, and closes the SQLite store.
 func (e *Engine) Close() error {
+	e.closeMu.Lock()
+	e.closed = true
+	cancel := e.closeCancel
+	e.closeMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	e.wg.Wait()
 	if e.Store != nil {
 		return e.Store.Close()
@@ -183,6 +327,7 @@ func (e *Engine) GetChangeDetail(ctx context.Context, changeID string) (ChangeDe
 		return ChangeDetail{}, err
 	}
 	vetoLocked, _ := e.computeVetoLock(ctx, changeID, ch.CurrentPS)
+	cfg := e.CurrentConfig()
 	return ChangeDetail{
 		Change:       ch,
 		Patchsets:    patchsets,
@@ -192,7 +337,7 @@ func (e *Engine) GetChangeDetail(ctx context.Context, changeID string) (ChangeDe
 		ReviewerRuns: runs,
 		AuditLogs:    audits,
 		VetoLocked:   vetoLocked,
-		MaxRounds:    e.Config.MaxRounds,
+		MaxRounds:    cfg.MaxRounds,
 	}, nil
 }
 
@@ -333,13 +478,14 @@ func (e *Engine) UploadPatchset(ctx context.Context, actor, changeID string) (Up
 }
 
 func (e *Engine) runVerifiedGate(ctx context.Context, changeID string, psNum int, wtPath string) (int, string, error) {
-	if len(e.Config.Verified) == 0 {
+	cfg := e.CurrentConfig()
+	if len(cfg.Verified) == 0 {
 		return 1, "Verified +1 (no checks configured)", nil
 	}
 
 	var scriptLines []string
 	scriptLines = append(scriptLines, "set -e")
-	for _, cmdStr := range e.Config.Verified {
+	for _, cmdStr := range cfg.Verified {
 		scriptLines = append(scriptLines, fmt.Sprintf("printf '+ %%s\\n' %q", cmdStr))
 		scriptLines = append(scriptLines, cmdStr)
 	}
@@ -402,8 +548,9 @@ func (e *Engine) runVerifiedGate(ctx context.Context, changeID string, psNum int
 }
 
 func (e *Engine) dispatchReviewers(ctx context.Context, changeID string, psNum int, wtPath string) []PendingSubagent {
+	cfg := e.CurrentConfig()
 	var pending []PendingSubagent
-	for _, rc := range e.Config.Reviewers {
+	for _, rc := range cfg.Reviewers {
 		logPath := runner.LogPath(e.Git.GitCommonDir, changeID, psNum, rc.Actor)
 		if rc.Driver == config.DriverSubagent {
 			_, _ = e.Store.UpsertReviewerRun(ctx, store.ReviewerRun{
@@ -509,8 +656,9 @@ func (e *Engine) dispatchReviewers(ctx context.Context, changeID string, psNum i
 }
 
 func (e *Engine) pendingSubagents(changeID string, psNum int, wtPath string) []PendingSubagent {
+	cfg := e.CurrentConfig()
 	var pending []PendingSubagent
-	for _, rc := range e.Config.Reviewers {
+	for _, rc := range cfg.Reviewers {
 		if rc.Driver == config.DriverSubagent {
 			pending = append(pending, PendingSubagent{
 				Actor:    rc.Actor,
@@ -582,13 +730,36 @@ func (e *Engine) runHook(ctx context.Context, args []string, changeID string, ps
 	if err != nil || len(rendered) == 0 {
 		return
 	}
-	cmd := exec.CommandContext(ctx, rendered[0], rendered[1:]...)
-	cmd.Dir = e.Git.RepoRoot
-	_ = cmd.Start()
-	// Best-effort non-blocking hook launch; reap asynchronously.
+	e.closeMu.Lock()
+	if e.closed {
+		e.closeMu.Unlock()
+		return
+	}
+	baseCtx := e.closeCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	timeout := e.hookTimeout
+	if timeout <= 0 {
+		timeout = defaultHookTimeout
+	}
 	e.wg.Add(1)
+	e.closeMu.Unlock()
+
+	hookCtx, cancel := context.WithTimeout(baseCtx, timeout)
+	cmd := exec.CommandContext(hookCtx, rendered[0], rendered[1:]...)
+	cmd.Dir = e.Git.RepoRoot
+	cmd.WaitDelay = 2 * time.Second
+	if err := cmd.Start(); err != nil {
+		cancel()
+		e.wg.Done()
+		e.logf("hgerrit: failed to start hook %q for change %s: %v", rendered[0], changeID, err)
+		return
+	}
+	// Best-effort non-blocking hook launch; reap asynchronously.
 	go func() {
 		defer e.wg.Done()
+		defer cancel()
 		_ = cmd.Wait()
 	}()
 }
@@ -617,13 +788,16 @@ func (e *Engine) listThreadsWithReplies(ctx context.Context, changeID string) ([
 }
 
 func (e *Engine) computeVetoLock(ctx context.Context, changeID string, psNum int) (bool, []string) {
-	votes, err := e.Store.ListVotes(ctx, changeID)
+	if psNum < 1 {
+		return false, nil
+	}
+	votes, _, err := e.activeValidCodeReviewVotes(ctx, e.CurrentConfig(), changeID, psNum)
 	if err != nil {
 		return false, nil
 	}
 	var actors []string
 	for _, v := range votes {
-		if v.PSNum == psNum && v.Axis == AxisCodeReview && v.Score == -2 {
+		if v.Score == -2 {
 			actors = append(actors, v.Actor)
 		}
 	}

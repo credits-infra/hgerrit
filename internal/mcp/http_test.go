@@ -624,3 +624,115 @@ func TestHTTPMCPReviewerActorWhitelistAcrossRepos(t *testing.T) {
 		t.Fatalf("expected r3 vote on repoB to succeed, got %s", string(okBBody))
 	}
 }
+
+func TestHTTPMCPHotReloadReviewerWhitelist(t *testing.T) {
+	pool := daemon.NewPool(filepath.Join(t.TempDir(), "repos.json"), time.Minute)
+	defer pool.Close()
+
+	repo := initHTTPTestRepoWithConfig(t, "repo-hotreload", "quorum: 1\nmax_rounds: 3\nreviewers:\n  - actor: r1\n    driver: subagent\n")
+	srv := httptest.NewServer(NewHTTPHandler(context.Background(), pool))
+	defer srv.Close()
+
+	_, chBody := postMCP(t, srv.URL+"/mcp/orchestrator/orch", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "create_change",
+			"arguments": map[string]any{"cwd": repo, "title": "HTTP MCP hot reload"},
+		},
+	})
+	var chResp struct {
+		Result struct {
+			StructuredContent store.Change `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(chBody, &chResp); err != nil || chResp.Result.StructuredContent.ID == "" {
+		t.Fatalf("create_change failed: err=%v body=%s", err, string(chBody))
+	}
+	chID := chResp.Result.StructuredContent.ID
+
+	_, psBody := postMCP(t, srv.URL+"/mcp/executor/exec", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "upload_patchset",
+			"arguments": map[string]any{"cwd": repo, "change_id": chID},
+		},
+	})
+	if strings.Contains(string(psBody), `"isError":true`) {
+		t.Fatalf("upload_patchset failed: %s", string(psBody))
+	}
+
+	// Initially r1 is allowed and r2 is rejected.
+	_, inboxR1 := postMCP(t, srv.URL+"/mcp/reviewer/r1", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "get_inbox",
+			"arguments": map[string]any{"cwd": repo, "change_id": chID},
+		},
+	})
+	if strings.Contains(string(inboxR1), `"isError":true`) {
+		t.Fatalf("expected initial r1 get_inbox to succeed, got %s", string(inboxR1))
+	}
+	_, inboxR2Before := postMCP(t, srv.URL+"/mcp/reviewer/r2", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      4,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "get_inbox",
+			"arguments": map[string]any{"cwd": repo, "change_id": chID},
+		},
+	})
+	if !strings.Contains(string(inboxR2Before), `"isError":true`) {
+		t.Fatalf("expected initial r2 get_inbox to be rejected, got %s", string(inboxR2Before))
+	}
+
+	// Rename r1 -> r2 in .hgerrit.yaml without restarting or evicting pool.
+	if err := os.WriteFile(filepath.Join(repo, ".hgerrit.yaml"), []byte("quorum: 1\nmax_rounds: 3\nreviewers:\n  - actor: r2\n    driver: subagent\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Immediately r1 is rejected and r2 succeeds on get_inbox and vote.
+	_, inboxR1After := postMCP(t, srv.URL+"/mcp/reviewer/r1", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      5,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "get_inbox",
+			"arguments": map[string]any{"cwd": repo, "change_id": chID},
+		},
+	})
+	if !strings.Contains(string(inboxR1After), `"isError":true`) || !strings.Contains(string(inboxR1After), "not configured for this repository") {
+		t.Fatalf("expected r1 to be rejected immediately after hot reload, got %s", string(inboxR1After))
+	}
+
+	_, inboxR2After := postMCP(t, srv.URL+"/mcp/reviewer/r2", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      6,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "get_inbox",
+			"arguments": map[string]any{"cwd": repo, "change_id": chID},
+		},
+	})
+	if strings.Contains(string(inboxR2After), `"isError":true`) {
+		t.Fatalf("expected r2 get_inbox to succeed immediately after hot reload, got %s", string(inboxR2After))
+	}
+
+	_, voteR2 := postMCP(t, srv.URL+"/mcp/reviewer/r2", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      7,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "vote",
+			"arguments": map[string]any{"cwd": repo, "change_id": chID, "score": 2, "description": "r2 hot reload ok"},
+		},
+	})
+	if strings.Contains(string(voteR2), `"isError":true`) || !strings.Contains(string(voteR2), core.StateTriage) {
+		t.Fatalf("expected r2 vote to succeed and advance to triage after hot reload, got %s", string(voteR2))
+	}
+}
