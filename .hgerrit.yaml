@@ -25,6 +25,8 @@ reviewers:
       - "--tools"
       - "read,grep,find,ls,mcp__hgerrit_ds4_1__*"
       - "-p"
+      - "--thinking"
+      - "max"
       - >-
         Review change {{.ChangeID}} patchset {{.Patchset}} as reviewer {{.Actor}}.
         Working directory is {{.Worktree}}.
@@ -44,6 +46,8 @@ reviewers:
       - "z-ai/glm-5.3-flash"
       - "--tools"
       - "read,grep,find,ls,mcp__hgerrit_glm5_3__*"
+      - "--thinking"
+      - "max"
       - "-p"
       - >-
         Review change {{.ChangeID}} patchset {{.Patchset}} as reviewer {{.Actor}}.
