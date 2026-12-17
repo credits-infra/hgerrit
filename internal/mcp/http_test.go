@@ -446,3 +446,181 @@ func TestHTTPMCPWaitForTriageCancelsOnDaemonShutdown(t *testing.T) {
 		t.Fatal("wait_for_triage did not abort promptly on daemonCtx cancellation")
 	}
 }
+
+func initHTTPTestRepoWithConfig(t *testing.T, name, cfgYAML string) string {
+	t.Helper()
+	repo := filepath.Join(t.TempDir(), name)
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Tester",
+			"GIT_AUTHOR_EMAIL=tester@example.com",
+			"GIT_COMMITTER_NAME=Tester",
+			"GIT_COMMITTER_EMAIL=tester@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init")
+	runGit("config", "user.name", "Tester")
+	runGit("config", "user.email", "tester@example.com")
+	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\nfunc Hello() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".hgerrit.yaml"), []byte(cfgYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "app.go", ".hgerrit.yaml")
+	runGit("commit", "-m", "init")
+	return repo
+}
+
+func TestHTTPMCPReviewerActorWhitelistAcrossRepos(t *testing.T) {
+	pool := daemon.NewPool(filepath.Join(t.TempDir(), "repos.json"), time.Minute)
+	defer pool.Close()
+
+	repoA := initHTTPTestRepoWithConfig(t, "repo-a", "quorum: 1\nmax_rounds: 3\nreviewers:\n  - actor: r1\n    driver: subagent\n  - actor: r2\n    driver: subagent\n")
+	repoB := initHTTPTestRepoWithConfig(t, "repo-b", "quorum: 1\nmax_rounds: 3\nreviewers:\n  - actor: r3\n    driver: subagent\n")
+	repoC := initHTTPTestRepoWithConfig(t, "repo-c", "quorum: 1\nmax_rounds: 3\n")
+
+	srv := httptest.NewServer(NewHTTPHandler(context.Background(), pool))
+	defer srv.Close()
+
+	createAndUpload := func(repo, title string) string {
+		t.Helper()
+		_, chBody := postMCP(t, srv.URL+"/mcp/orchestrator/orch", "", map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      "create_change",
+				"arguments": map[string]any{"cwd": repo, "title": title},
+			},
+		})
+		var chResp struct {
+			Result struct {
+				StructuredContent store.Change `json:"structuredContent"`
+				IsError           bool         `json:"isError"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(chBody, &chResp); err != nil || chResp.Result.IsError || chResp.Result.StructuredContent.ID == "" {
+			t.Fatalf("create_change failed: err=%v body=%s", err, string(chBody))
+		}
+		chID := chResp.Result.StructuredContent.ID
+		_, psBody := postMCP(t, srv.URL+"/mcp/executor/exec", "", map[string]any{
+			"jsonrpc": "2.0",
+			"id":      2,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      "upload_patchset",
+				"arguments": map[string]any{"cwd": repo, "change_id": chID},
+			},
+		})
+		if strings.Contains(string(psBody), `"isError":true`) {
+			t.Fatalf("upload_patchset failed: %s", string(psBody))
+		}
+		return chID
+	}
+
+	chA := createAndUpload(repoA, "Repo A change")
+	chB := createAndUpload(repoB, "Repo B change")
+	chC := createAndUpload(repoC, "Repo C change")
+
+	// Calling /mcp/reviewer/r1 with repoB or repoC must be rejected cleanly with JSON-RPC tool error.
+	for _, tc := range []struct {
+		repo     string
+		changeID string
+	}{
+		{repoB, chB},
+		{repoC, chC},
+	} {
+		for _, call := range []struct {
+			name string
+			args map[string]any
+		}{
+			{"list_changes", map[string]any{"cwd": tc.repo}},
+			{"get_inbox", map[string]any{"cwd": tc.repo, "change_id": tc.changeID}},
+			{"add_thread", map[string]any{"cwd": tc.repo, "change_id": tc.changeID, "file_path": "app.go", "line": 1, "body": "cross-repo leak"}},
+			{"vote", map[string]any{"cwd": tc.repo, "change_id": tc.changeID, "score": 2, "description": "cross-repo vote"}},
+		} {
+			resp, body := postMCP(t, srv.URL+"/mcp/reviewer/r1", "", map[string]any{
+				"jsonrpc": "2.0",
+				"id":      10,
+				"method":  "tools/call",
+				"params": map[string]any{
+					"name":      call.name,
+					"arguments": call.args,
+				},
+			})
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("expected 200 JSON-RPC response for %s on %s, got %d", call.name, tc.repo, resp.StatusCode)
+			}
+			if !strings.Contains(string(body), `"isError":true`) || !strings.Contains(string(body), "not configured for this repository") {
+				t.Fatalf("expected whitelist tool error for r1 calling %s on %s, got %s", call.name, tc.repo, string(body))
+			}
+			if strings.Contains(string(body), "r3") || strings.Contains(string(body), "configured:") || strings.Contains(string(body), "no reviewers configured") {
+				t.Fatalf("expected no reviewer roster disclosure in MCP error for %s on %s, got %s", call.name, tc.repo, string(body))
+			}
+		}
+	}
+
+	// Verify repoB still has zero threads and zero Code-Review votes.
+	_, detailB := postMCP(t, srv.URL+"/mcp/orchestrator/orch", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      20,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "get_change",
+			"arguments": map[string]any{"cwd": repoB, "change_id": chB},
+		},
+	})
+	var det struct {
+		Result struct {
+			StructuredContent core.ChangeDetail `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(detailB, &det); err != nil {
+		t.Fatal(err)
+	}
+	if len(det.Result.StructuredContent.Threads) != 0 {
+		t.Fatalf("expected zero threads in repoB, got %+v", det.Result.StructuredContent.Threads)
+	}
+	for _, v := range det.Result.StructuredContent.Votes {
+		if v.Axis == core.AxisCodeReview {
+			t.Fatalf("expected zero Code-Review votes in repoB, got %+v", det.Result.StructuredContent.Votes)
+		}
+	}
+
+	// Calling /mcp/reviewer/r1 with repoA succeeds.
+	_, okABody := postMCP(t, srv.URL+"/mcp/reviewer/r1", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      30,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "vote",
+			"arguments": map[string]any{"cwd": repoA, "change_id": chA, "score": 2, "description": "r1 repoA ok"},
+		},
+	})
+	if strings.Contains(string(okABody), `"isError":true`) {
+		t.Fatalf("expected r1 vote on repoA to succeed, got %s", string(okABody))
+	}
+
+	// Calling /mcp/reviewer/r3 with repoB succeeds.
+	_, okBBody := postMCP(t, srv.URL+"/mcp/reviewer/r3", "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      31,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "vote",
+			"arguments": map[string]any{"cwd": repoB, "change_id": chB, "score": 1, "description": "r3 repoB ok"},
+		},
+	})
+	if strings.Contains(string(okBBody), `"isError":true`) {
+		t.Fatalf("expected r3 vote on repoB to succeed, got %s", string(okBBody))
+	}
+}

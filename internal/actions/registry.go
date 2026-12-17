@@ -95,8 +95,7 @@ func (r *Registry) GetByCLI(cliName string) (*ActionDef, bool) {
 	return a, ok
 }
 
-// Invoke enforces RBAC + HumanOnly rules and executes the named action.
-func (r *Registry) Invoke(ctx context.Context, inv Invocation, name string, input any) (any, error) {
+func (r *Registry) authorize(inv Invocation, name string) (*ActionDef, error) {
 	a, ok := r.byName[name]
 	if !ok {
 		return nil, fmt.Errorf("unknown action %q", name)
@@ -106,21 +105,29 @@ func (r *Registry) Invoke(ctx context.Context, inv Invocation, name string, inpu
 	}
 	if !a.AllowedRoles[inv.Role] {
 		return nil, fmt.Errorf("role %q is not allowed to invoke %q", inv.Role, name)
+	}
+	if inv.Role == core.RoleReviewer && r.engine != nil {
+		if err := r.engine.ValidateReviewerActor(inv.Actor); err != nil {
+			return nil, err
+		}
+	}
+	return a, nil
+}
+
+// Invoke enforces RBAC + HumanOnly rules and executes the named action.
+func (r *Registry) Invoke(ctx context.Context, inv Invocation, name string, input any) (any, error) {
+	a, err := r.authorize(inv, name)
+	if err != nil {
+		return nil, err
 	}
 	return a.Handler(ctx, inv, input)
 }
 
 // InvokeJSON decodes raw JSON parameters and invokes the named action.
 func (r *Registry) InvokeJSON(ctx context.Context, inv Invocation, name string, raw json.RawMessage) (any, error) {
-	a, ok := r.byName[name]
-	if !ok {
-		return nil, fmt.Errorf("unknown action %q", name)
-	}
-	if a.HumanOnly && inv.Channel == ChannelMCP {
-		return nil, fmt.Errorf("action %q is HumanOnly and forbidden on MCP channel", name)
-	}
-	if !a.AllowedRoles[inv.Role] {
-		return nil, fmt.Errorf("role %q is not allowed to invoke %q", inv.Role, name)
+	a, err := r.authorize(inv, name)
+	if err != nil {
+		return nil, err
 	}
 	input, err := DecodeJSON(a.InputType, raw)
 	if err != nil {

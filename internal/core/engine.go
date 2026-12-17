@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"os/exec"
 	"strings"
 	"sync"
@@ -23,10 +24,20 @@ type Engine struct {
 	Git    *gitx.Client
 	Store  *store.Store
 	Broker *runner.Broker
+	// Logf receives diagnostic/security log entries; defaults to log.Printf when nil.
+	Logf func(format string, args ...any)
 
 	mcpMu      sync.RWMutex
 	mcpBaseURL string
 	wg         sync.WaitGroup
+}
+
+func (e *Engine) logf(format string, args ...any) {
+	if e != nil && e.Logf != nil {
+		e.Logf(format, args...)
+		return
+	}
+	log.Printf(format, args...)
 }
 
 // SetMCPBaseURL records the daemon HTTP base URL used to render {{.MCPURL}} for exec reviewers.

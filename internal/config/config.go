@@ -131,6 +131,33 @@ func ValidateActor(actor string) error {
 	return nil
 }
 
+// HasReviewer reports whether actor matches a configured reviewer exactly.
+func (c *Config) HasReviewer(actor string) bool {
+	if c == nil || actor == "" {
+		return false
+	}
+	for _, r := range c.Reviewers {
+		if r.Actor == actor {
+			return true
+		}
+	}
+	return false
+}
+
+// ReviewerActors returns configured reviewer actor names in declaration order.
+func (c *Config) ReviewerActors() []string {
+	if c == nil || len(c.Reviewers) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(c.Reviewers))
+	for _, r := range c.Reviewers {
+		if r.Actor != "" {
+			out = append(out, r.Actor)
+		}
+	}
+	return out
+}
+
 // Validate checks configuration invariants and applies per-reviewer defaults.
 func (c *Config) Validate() error {
 	if c.Quorum < 1 {

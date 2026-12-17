@@ -269,6 +269,24 @@ func TestDynamicDaemonHTTPMCPParity(t *testing.T) {
 	if errText, isErr := callMCP("orchestrator", "orch", "vote", map[string]any{"change_id": chMCP.ID, "score": 1}); !isErr {
 		t.Fatalf("HTTP MCP should reject orchestrator vote: %s", errText)
 	}
+	if _, err := runCLI("reviewer", "rogue", "get-inbox", "--change-id", chCLI.ID); err == nil {
+		t.Fatal("CLI client should reject unconfigured reviewer get-inbox")
+	}
+	if errText, isErr := callMCP("reviewer", "rogue", "get_inbox", map[string]any{"change_id": chMCP.ID}); !isErr {
+		t.Fatalf("HTTP MCP should reject unconfigured reviewer get_inbox: %s", errText)
+	}
+	if _, err := runCLI("reviewer", "rogue", "add-thread", "--change-id", chCLI.ID, "--file-path", "main.go", "--line", "2", "--body", "bad"); err == nil {
+		t.Fatal("CLI client should reject unconfigured reviewer add-thread")
+	}
+	if errText, isErr := callMCP("reviewer", "rogue", "add_thread", map[string]any{"change_id": chMCP.ID, "file_path": "main.go", "line": 2, "body": "bad"}); !isErr {
+		t.Fatalf("HTTP MCP should reject unconfigured reviewer add_thread: %s", errText)
+	}
+	if _, err := runCLI("reviewer", "rogue", "vote", "--change-id", chCLI.ID, "--score", "1"); err == nil {
+		t.Fatal("CLI client should reject unconfigured reviewer vote")
+	}
+	if errText, isErr := callMCP("reviewer", "rogue", "vote", map[string]any{"change_id": chMCP.ID, "score": 1}); !isErr {
+		t.Fatalf("HTTP MCP should reject unconfigured reviewer vote: %s", errText)
+	}
 
 	// Step 4: reviewer get_inbox + get_file_diff + add_thread + votes + triage ACCEPT + finalize
 	cliOut, err = runCLI("reviewer", "r1", "get-inbox", "--change-id", chCLI.ID)

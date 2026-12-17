@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/endcredits/hgerrit/internal/config"
@@ -15,7 +16,7 @@ import (
 	"github.com/endcredits/hgerrit/internal/store"
 )
 
-func setupTestRegistry(t *testing.T) *Registry {
+func setupTestRegistryWithConfig(t *testing.T, cfg *config.Config) (*Registry, string) {
 	t.Helper()
 	repo := t.TempDir()
 	runGit := func(args ...string) {
@@ -46,9 +47,18 @@ func setupTestRegistry(t *testing.T) *Registry {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng := core.NewEngine(config.Default(), g, s, runner.NewBroker())
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	eng := core.NewEngine(cfg, g, s, runner.NewBroker())
 	t.Cleanup(func() { _ = eng.Close() })
-	return NewRegistry(eng)
+	return NewRegistry(eng), repo
+}
+
+func setupTestRegistry(t *testing.T) *Registry {
+	t.Helper()
+	reg, _ := setupTestRegistryWithConfig(t, nil)
+	return reg
 }
 
 func TestSchemaAndFlagBindingConsistency(t *testing.T) {
@@ -155,4 +165,145 @@ func TestRBACAndHumanOnlyEnforcement(t *testing.T) {
 	if res == nil {
 		t.Fatal("nil create_change result")
 	}
+}
+
+func TestReviewerActorWhitelistInRegistry(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Repository with no configured reviewers rejects all reviewer actions with a generic error.
+	emptyReg := setupTestRegistry(t)
+	for _, action := range []string{"list_changes", "get_inbox", "get_file_diff", "add_thread", "reply_thread", "vote"} {
+		_, err := emptyReg.InvokeJSON(ctx, Invocation{
+			Channel: ChannelMCP,
+			Role:    core.RoleReviewer,
+			Actor:   "rev-a",
+		}, action, json.RawMessage(`{}`))
+		wantErr := `reviewer actor "rev-a" is not configured for this repository`
+		if err == nil || err.Error() != wantErr {
+			t.Fatalf("expected error %q on %s with empty config, got %v", wantErr, action, err)
+		}
+		if strings.Contains(err.Error(), "no reviewers configured") || strings.Contains(err.Error(), "configured:") {
+			t.Fatalf("expected no roster disclosure on %s, got %v", action, err)
+		}
+	}
+
+	// 2. Repository with configured reviewers allows r1, rejects unconfigured rev-other, and leaves human/orchestrator shared actions working.
+	cfg := &config.Config{
+		Quorum:    1,
+		MaxRounds: 3,
+		Reviewers: []config.ReviewerConfig{
+			{Actor: "r1", Driver: config.DriverSubagent},
+		},
+	}
+	reg, repo := setupTestRegistryWithConfig(t, cfg)
+	chRaw, err := reg.InvokeJSON(ctx, Invocation{
+		Channel: ChannelMCP,
+		Role:    core.RoleOrchestrator,
+		Actor:   "orch",
+	}, "create_change", json.RawMessage(`{"title":"Registry reviewer whitelist"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeID := chRaw.(store.Change).ID
+
+	_ = os.WriteFile(filepath.Join(repo, "f.txt"), []byte("v2\n"), 0o644)
+	if _, err := reg.InvokeJSON(ctx, Invocation{
+		Channel: ChannelMCP,
+		Role:    core.RoleExecutor,
+		Actor:   "exec",
+	}, "upload_patchset", json.RawMessage(`{"change_id":"`+changeID+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	thRaw, err := reg.InvokeJSON(ctx, Invocation{
+		Channel: ChannelMCP,
+		Role:    core.RoleReviewer,
+		Actor:   "r1",
+	}, "add_thread", json.RawMessage(`{"change_id":"`+changeID+`","file_path":"f.txt","line":1,"body":"ok"}`))
+	if err != nil {
+		t.Fatalf("expected configured reviewer r1 add_thread to succeed, got %v", err)
+	}
+	threadID := thRaw.(store.Thread).ID
+
+	for _, tc := range []struct {
+		action string
+		args   string
+	}{
+		{"list_changes", `{}`},
+		{"get_inbox", `{"change_id":"` + changeID + `"}`},
+		{"get_file_diff", `{"change_id":"` + changeID + `","file_path":"f.txt"}`},
+		{"add_thread", `{"change_id":"` + changeID + `","file_path":"f.txt","line":1,"body":"bad"}`},
+		{"reply_thread", `{"thread_id":` + jsonIntString(threadID) + `,"body":"bad"}`},
+		{"vote", `{"change_id":"` + changeID + `","score":1,"description":"bad"}`},
+	} {
+		_, err := reg.InvokeJSON(ctx, Invocation{
+			Channel: ChannelMCP,
+			Role:    core.RoleReviewer,
+			Actor:   "rev-other",
+		}, tc.action, json.RawMessage(tc.args))
+		wantErr := `reviewer actor "rev-other" is not configured for this repository`
+		if err == nil || err.Error() != wantErr {
+			t.Fatalf("expected error %q for unconfigured reviewer on %s, got %v", wantErr, tc.action, err)
+		}
+		if strings.Contains(err.Error(), "r1") || strings.Contains(err.Error(), "configured:") {
+			t.Fatalf("expected no roster disclosure for unconfigured reviewer on %s, got %v", tc.action, err)
+		}
+	}
+
+	// Human and Orchestrator shared actions must not be blocked by reviewer whitelist.
+	if _, err := reg.InvokeJSON(ctx, Invocation{
+		Channel: ChannelCLI,
+		Role:    core.RoleHuman,
+		Actor:   "human",
+	}, "list_changes", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("human list_changes failed: %v", err)
+	}
+	if _, err := reg.InvokeJSON(ctx, Invocation{
+		Channel: ChannelCLI,
+		Role:    core.RoleHuman,
+		Actor:   "human",
+	}, "get_inbox", json.RawMessage(`{"change_id":"`+changeID+`"}`)); err != nil {
+		t.Fatalf("human get_inbox failed: %v", err)
+	}
+	if _, err := reg.InvokeJSON(ctx, Invocation{
+		Channel: ChannelCLI,
+		Role:    core.RoleHuman,
+		Actor:   "human",
+	}, "add_thread", json.RawMessage(`{"change_id":"`+changeID+`","file_path":"f.txt","line":1,"body":"human note"}`)); err != nil {
+		t.Fatalf("human add_thread failed: %v", err)
+	}
+	if _, err := reg.InvokeJSON(ctx, Invocation{
+		Channel: ChannelCLI,
+		Role:    core.RoleHuman,
+		Actor:   "human",
+	}, "reply_thread", json.RawMessage(`{"thread_id":`+jsonIntString(threadID)+`,"body":"human reply"}`)); err != nil {
+		t.Fatalf("human reply_thread failed: %v", err)
+	}
+
+	if _, err := reg.InvokeJSON(ctx, Invocation{
+		Channel: ChannelMCP,
+		Role:    core.RoleOrchestrator,
+		Actor:   "orch",
+	}, "list_changes", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("orchestrator list_changes failed: %v", err)
+	}
+	if _, err := reg.InvokeJSON(ctx, Invocation{
+		Channel: ChannelMCP,
+		Role:    core.RoleOrchestrator,
+		Actor:   "orch",
+	}, "get_file_diff", json.RawMessage(`{"change_id":"`+changeID+`","file_path":"f.txt"}`)); err != nil {
+		t.Fatalf("orchestrator get_file_diff failed: %v", err)
+	}
+	if _, err := reg.InvokeJSON(ctx, Invocation{
+		Channel: ChannelMCP,
+		Role:    core.RoleOrchestrator,
+		Actor:   "orch",
+	}, "reply_thread", json.RawMessage(`{"thread_id":`+jsonIntString(threadID)+`,"body":"orch reply"}`)); err != nil {
+		t.Fatalf("orchestrator reply_thread failed: %v", err)
+	}
+}
+
+func jsonIntString(v int64) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }

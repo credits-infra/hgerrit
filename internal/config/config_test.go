@@ -177,3 +177,42 @@ func TestRenderArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigHasReviewerAndActors(t *testing.T) {
+	var nilCfg *Config
+	if nilCfg.HasReviewer("r1") {
+		t.Fatal("expected nil config HasReviewer to be false")
+	}
+	if actors := nilCfg.ReviewerActors(); actors != nil {
+		t.Fatalf("expected nil config ReviewerActors to be nil, got %v", actors)
+	}
+
+	emptyCfg := Default()
+	if emptyCfg.HasReviewer("") || emptyCfg.HasReviewer("r1") {
+		t.Fatal("expected empty config HasReviewer to be false")
+	}
+	if actors := emptyCfg.ReviewerActors(); actors != nil {
+		t.Fatalf("expected empty config ReviewerActors to be nil, got %v", actors)
+	}
+
+	cfg := &Config{
+		Quorum:    2,
+		MaxRounds: 3,
+		Reviewers: []ReviewerConfig{
+			{Actor: "pi-deepseek4-1", Driver: DriverExec, Cmd: []string{"pi"}},
+			{Actor: "pi-glm5-3", Driver: DriverSubagent},
+		},
+	}
+	if !cfg.HasReviewer("pi-deepseek4-1") || !cfg.HasReviewer("pi-glm5-3") {
+		t.Fatal("expected configured actors to match")
+	}
+	for _, missing := range []string{"", "unknown", " pi-deepseek4-1", "pi-deepseek4-1 "} {
+		if cfg.HasReviewer(missing) {
+			t.Fatalf("expected HasReviewer(%q) to be false", missing)
+		}
+	}
+	wantActors := []string{"pi-deepseek4-1", "pi-glm5-3"}
+	if got := cfg.ReviewerActors(); !reflect.DeepEqual(got, wantActors) {
+		t.Fatalf("ReviewerActors() = %v, want %v", got, wantActors)
+	}
+}

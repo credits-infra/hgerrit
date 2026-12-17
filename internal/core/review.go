@@ -12,6 +12,27 @@ import (
 	"github.com/endcredits/hgerrit/internal/store"
 )
 
+// ValidateReviewerActor ensures actor is non-empty and configured in Config.Reviewers.
+func (e *Engine) ValidateReviewerActor(actor string) error {
+	if strings.TrimSpace(actor) == "" {
+		return errors.New("reviewer actor must not be empty")
+	}
+	if e.Config != nil && e.Config.HasReviewer(actor) {
+		return nil
+	}
+	repo := "<unknown>"
+	if e.Git != nil && e.Git.RepoRoot != "" {
+		repo = e.Git.RepoRoot
+	}
+	configured := e.Config.ReviewerActors()
+	roster := "none"
+	if len(configured) > 0 {
+		roster = strings.Join(configured, ", ")
+	}
+	e.logf("hgerrit: rejected unconfigured reviewer actor %q for repo %s (configured reviewers: %s)", actor, repo, roster)
+	return fmt.Errorf("reviewer actor %q is not configured for this repository", actor)
+}
+
 // GetInbox returns the diff summary, interdiff, worktree path, and visibility-filtered threads.
 func (e *Engine) GetInbox(ctx context.Context, actor, changeID string) (ReviewerInbox, error) {
 	ch, err := e.Store.GetChange(ctx, changeID)
@@ -144,6 +165,11 @@ func (e *Engine) AddThread(ctx context.Context, actor, changeID, filePath string
 
 // ReplyThread appends a reply to an existing thread, enforcing counterexamples on DISPUTED threads.
 func (e *Engine) ReplyThread(ctx context.Context, actor, role string, threadID int64, body, counterexample string) (store.ThreadReply, error) {
+	if role == RoleReviewer {
+		if err := e.ValidateReviewerActor(actor); err != nil {
+			return store.ThreadReply{}, err
+		}
+	}
 	if strings.TrimSpace(body) == "" {
 		return store.ThreadReply{}, errors.New("body must not be empty")
 	}
@@ -177,6 +203,9 @@ func (e *Engine) ReplyThread(ctx context.Context, actor, role string, threadID i
 
 // Vote records a Reviewer Code-Review score (-2, -1, +1, +2) and advances on quorum.
 func (e *Engine) Vote(ctx context.Context, actor, changeID string, score int, description string) (store.Change, error) {
+	if err := e.ValidateReviewerActor(actor); err != nil {
+		return store.Change{}, err
+	}
 	switch score {
 	case -2, -1, 1, 2:
 	default:

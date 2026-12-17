@@ -2,9 +2,11 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/endcredits/hgerrit/internal/config"
@@ -237,5 +239,128 @@ func TestSubagentVoteMarksReviewerRunDone(t *testing.T) {
 		if r.Actor == "failedsub" && r.Status != "FAILED" {
 			t.Fatalf("expected FAILED run not to be overwritten by markSubagentRunDone, got %+v", r)
 		}
+	}
+}
+
+func TestReviewerActorWhitelistValidation(t *testing.T) {
+	ctx := context.Background()
+
+	captureLogs := func(e *Engine) *[]string {
+		var mu sync.Mutex
+		var logs []string
+		e.Logf = func(format string, args ...any) {
+			mu.Lock()
+			defer mu.Unlock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+		}
+		return &logs
+	}
+
+	// 1. Engine with empty reviewers list returns generic caller error and logs diagnostic detail.
+	emptyEng, emptyRepo := setupTestEngine(t, config.Default())
+	emptyLogs := captureLogs(emptyEng)
+	err := emptyEng.ValidateReviewerActor("r1")
+	wantEmptyErr := `reviewer actor "r1" is not configured for this repository`
+	if err == nil || err.Error() != wantEmptyErr {
+		t.Fatalf("expected error %q, got %v", wantEmptyErr, err)
+	}
+	if strings.Contains(err.Error(), "no reviewers configured") || strings.Contains(err.Error(), "configured:") {
+		t.Fatalf("expected generic error without roster disclosure, got %v", err)
+	}
+	if len(*emptyLogs) != 1 || !strings.Contains((*emptyLogs)[0], `"r1"`) || !strings.Contains((*emptyLogs)[0], emptyRepo) || !strings.Contains((*emptyLogs)[0], "configured reviewers: none") {
+		t.Fatalf("unexpected server log entries for empty config: %+v", *emptyLogs)
+	}
+
+	// 2. Engine with configured reviewers validates exact matches, rejects others without roster echo, and logs full roster.
+	cfg := &config.Config{
+		Quorum:    1,
+		MaxRounds: 3,
+		Reviewers: []config.ReviewerConfig{
+			{Actor: "r1", Driver: config.DriverSubagent},
+			{Actor: "r2", Driver: config.DriverSubagent},
+		},
+	}
+	eng, repo := setupTestEngine(t, cfg)
+	logs := captureLogs(eng)
+
+	if err := eng.ValidateReviewerActor("r1"); err != nil {
+		t.Fatalf("expected configured actor r1 to pass, got %v", err)
+	}
+	if len(*logs) != 0 {
+		t.Fatalf("expected no rejection log for configured actor, got %+v", *logs)
+	}
+	for _, bad := range []string{"", "   "} {
+		if err := eng.ValidateReviewerActor(bad); err == nil || !strings.Contains(err.Error(), "must not be empty") {
+			t.Fatalf("expected empty actor error for %q, got %v", bad, err)
+		}
+	}
+
+	err = eng.ValidateReviewerActor("unknown")
+	wantUnknownErr := `reviewer actor "unknown" is not configured for this repository`
+	if err == nil || err.Error() != wantUnknownErr {
+		t.Fatalf("expected error %q, got %v", wantUnknownErr, err)
+	}
+	if strings.Contains(err.Error(), "r1") || strings.Contains(err.Error(), "r2") || strings.Contains(err.Error(), "configured:") {
+		t.Fatalf("expected generic error without roster disclosure, got %v", err)
+	}
+	if len(*logs) == 0 || !strings.Contains((*logs)[len(*logs)-1], `"unknown"`) || !strings.Contains((*logs)[len(*logs)-1], repo) || !strings.Contains((*logs)[len(*logs)-1], "configured reviewers: r1, r2") {
+		t.Fatalf("unexpected server log for unknown actor: %+v", *logs)
+	}
+
+	err = eng.ValidateReviewerActor(" r1 ")
+	wantPaddedErr := `reviewer actor " r1 " is not configured for this repository`
+	if err == nil || err.Error() != wantPaddedErr {
+		t.Fatalf("expected error %q, got %v", wantPaddedErr, err)
+	}
+	if strings.Contains(err.Error(), "r2") || strings.Contains(err.Error(), "configured:") {
+		t.Fatalf("expected generic error without roster disclosure, got %v", err)
+	}
+	if !strings.Contains((*logs)[len(*logs)-1], `" r1 "`) || !strings.Contains((*logs)[len(*logs)-1], "configured reviewers: r1, r2") {
+		t.Fatalf("unexpected server log for whitespace-padded actor: %+v", *logs)
+	}
+
+	ch, err := eng.CreateChange(ctx, "orch", "Whitelist test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package main\nfunc main() { println(100) }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.UploadPatchset(ctx, "exec", ch.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	th, err := eng.AddThread(ctx, "r1", ch.ID, "app.go", 2, "note")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unconfigured reviewer cannot Vote (even with valid score or before score check), leaving no vote and state IN_REVIEW.
+	if _, err := eng.Vote(ctx, "rogue", ch.ID, 2, "spoof"); err == nil || !strings.Contains(err.Error(), "not configured for this repository") {
+		t.Fatalf("expected Vote to reject unconfigured actor, got %v", err)
+	}
+	votes, err := eng.Store.ListVotes(ctx, ch.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range votes {
+		if v.Axis == AxisCodeReview {
+			t.Fatalf("unexpected Code-Review vote persisted for unconfigured actor: %+v", v)
+		}
+	}
+	curCh, err := eng.Store.GetChange(ctx, ch.ID)
+	if err != nil || curCh.State != StateInReview {
+		t.Fatalf("expected state to remain IN_REVIEW, got %s err=%v", curCh.State, err)
+	}
+
+	// Unconfigured reviewer cannot ReplyThread, while orchestrator and human remain allowed.
+	if _, err := eng.ReplyThread(ctx, "rogue", RoleReviewer, th.ID, "unauth reply", ""); err == nil || !strings.Contains(err.Error(), "not configured for this repository") {
+		t.Fatalf("expected ReplyThread to reject unconfigured reviewer actor, got %v", err)
+	}
+	if _, err := eng.ReplyThread(ctx, "orch", RoleOrchestrator, th.ID, "orchestrator follow-up", ""); err != nil {
+		t.Fatalf("expected orchestrator ReplyThread to succeed, got %v", err)
+	}
+	if _, err := eng.ReplyThread(ctx, "human", RoleHuman, th.ID, "human follow-up", ""); err != nil {
+		t.Fatalf("expected human ReplyThread to succeed, got %v", err)
 	}
 }
