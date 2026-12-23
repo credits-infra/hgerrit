@@ -686,6 +686,14 @@ func TestServeChangeLogReturnsParsedJSONLStepsAndEmbeddedUIHasActivityBar(t *tes
 			t.Fatalf("CSS rule %s should not carry inert overflow-x: auto: %s", sel, block)
 		}
 	}
+	overrideForm := extractCSSRuleBlock(t, html, ".override-form")
+	if !strings.Contains(overrideForm, "align-items: center") || strings.Contains(overrideForm, "align-items: flex-start") {
+		t.Fatalf("CSS rule .override-form should vertically center items: %s", overrideForm)
+	}
+	overrideActions := extractCSSRuleBlock(t, html, ".override-actions")
+	if !strings.Contains(overrideActions, "align-items: center") || strings.Contains(overrideActions, "padding-top: 2px") {
+		t.Fatalf("CSS rule .override-actions should center actions without top padding offset: %s", overrideActions)
+	}
 
 	// In-progress JSONL log ending mid-JSON line must not produce a phantom raw step.
 	liveLogPath := runner.LogPath(re.GitCommonDir, ch.ID, 1, "pi-live")
