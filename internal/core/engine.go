@@ -624,6 +624,7 @@ func (e *Engine) dispatchReviewers(ctx context.Context, changeID string, psNum i
 				Cmd:         renderedCmd,
 				LogPath:     logPath,
 				Timeout:     time.Duration(reviewerCfg.TimeoutSec) * time.Second,
+				MaxTimeout:  time.Duration(reviewerCfg.MaxTimeoutSec) * time.Second,
 			})
 
 			// A reviewer run is DONE only if exit code == 0 AND a Code-Review vote was persisted.

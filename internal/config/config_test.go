@@ -52,7 +52,7 @@ hooks:
 	if cfg.Quorum != 3 || cfg.MaxRounds != 5 || !cfg.ReviewerMutualVisibility {
 		t.Fatalf("unexpected root config: %+v", cfg)
 	}
-	if len(cfg.Reviewers) != 2 || cfg.Reviewers[0].TimeoutSec != DefaultReviewerTimeoutSec {
+	if len(cfg.Reviewers) != 2 || cfg.Reviewers[0].TimeoutSec != DefaultReviewerTimeoutSec || cfg.Reviewers[0].MaxTimeoutSec != DefaultReviewerMaxTimeoutSec {
 		t.Fatalf("unexpected reviewers: %+v", cfg.Reviewers)
 	}
 
@@ -130,6 +130,16 @@ func TestParseValidationErrors(t *testing.T) {
 			name: "negative timeout",
 			yaml: "reviewers:\n  - actor: a\n    driver: subagent\n    timeout_sec: -5\n",
 			want: "timeout_sec must be >= 0",
+		},
+		{
+			name: "negative max_timeout",
+			yaml: "reviewers:\n  - actor: a\n    driver: subagent\n    max_timeout_sec: -1\n",
+			want: "max_timeout_sec must be >= 0",
+		},
+		{
+			name: "max_timeout below timeout",
+			yaml: "reviewers:\n  - actor: a\n    driver: subagent\n    timeout_sec: 400\n    max_timeout_sec: 200\n",
+			want: "max_timeout_sec (200) must be >= timeout_sec (400)",
 		},
 	}
 
@@ -276,7 +286,17 @@ func TestLoadWithFingerprintAndPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("removed LoadWithFingerprint failed: %v", err)
 	}
-	if fp4 != "default" || cfg4.Quorum != DefaultQuorum {
+	if cfg4.Quorum != DefaultQuorum || fp4 != "default" {
 		t.Fatalf("expected default after removing config files: fp=%q cfg=%+v", fp4, cfg4)
+	}
+}
+
+func TestMaxTimeoutSecScalingWhenTimeoutExceedsDefault(t *testing.T) {
+	cfg, err := Parse([]byte("reviewers:\n  - actor: slow\n    driver: subagent\n    timeout_sec: 2400\n"))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if cfg.Reviewers[0].MaxTimeoutSec != 2400 {
+		t.Fatalf("expected MaxTimeoutSec raised to 2400, got %d", cfg.Reviewers[0].MaxTimeoutSec)
 	}
 }

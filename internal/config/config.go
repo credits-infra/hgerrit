@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	DefaultQuorum             = 2
-	DefaultMaxRounds          = 3
-	DefaultReviewerTimeoutSec = 300
+	DefaultQuorum                = 2
+	DefaultMaxRounds             = 3
+	DefaultReviewerTimeoutSec    = 300
+	DefaultReviewerMaxTimeoutSec = 1800
 
 	DriverExec     = "exec"
 	DriverSubagent = "subagent"
@@ -36,10 +37,11 @@ type Config struct {
 
 // ReviewerConfig configures a single heterogeneous reviewer actor.
 type ReviewerConfig struct {
-	Actor      string   `yaml:"actor"`
-	Driver     string   `yaml:"driver"`
-	Cmd        []string `yaml:"cmd"`
-	TimeoutSec int      `yaml:"timeout_sec"`
+	Actor         string   `yaml:"actor"`
+	Driver        string   `yaml:"driver"`
+	Cmd           []string `yaml:"cmd"`
+	TimeoutSec    int      `yaml:"timeout_sec"`
+	MaxTimeoutSec int      `yaml:"max_timeout_sec"`
 }
 
 // HooksConfig configures external hook commands executed on state transitions.
@@ -224,6 +226,18 @@ func (c *Config) Validate() error {
 			r.TimeoutSec = DefaultReviewerTimeoutSec
 		} else if r.TimeoutSec < 0 {
 			return fmt.Errorf("reviewers[%d] (%s): timeout_sec must be >= 0, got %d", i, r.Actor, r.TimeoutSec)
+		}
+
+		if r.MaxTimeoutSec < 0 {
+			return fmt.Errorf("reviewers[%d] (%s): max_timeout_sec must be >= 0, got %d", i, r.Actor, r.MaxTimeoutSec)
+		}
+		if r.MaxTimeoutSec == 0 {
+			r.MaxTimeoutSec = DefaultReviewerMaxTimeoutSec
+			if r.TimeoutSec > r.MaxTimeoutSec {
+				r.MaxTimeoutSec = r.TimeoutSec
+			}
+		} else if r.MaxTimeoutSec < r.TimeoutSec {
+			return fmt.Errorf("reviewers[%d] (%s): max_timeout_sec (%d) must be >= timeout_sec (%d)", i, r.Actor, r.MaxTimeoutSec, r.TimeoutSec)
 		}
 	}
 

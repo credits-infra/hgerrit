@@ -116,3 +116,254 @@ func TestRunCommandNonZeroAndTimeoutAndTail(t *testing.T) {
 		t.Fatalf("expected timeout error, got res=%+v err=%v", res, err)
 	}
 }
+
+func TestRunCommandIdleTimeoutResetsOnOutput(t *testing.T) {
+	broker := NewBroker()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "idle-reset.log")
+
+	script := `
+i=0
+while [ "$i" -lt 8 ]; do
+  echo "tick-$i"
+  sleep 0.04
+  i=$((i + 1))
+done
+`
+	res, err := RunCommand(context.Background(), broker, RunSpec{
+		ChangeID:    "chg-idle",
+		PatchsetNum: 1,
+		Actor:       "streamer",
+		Workdir:     dir,
+		Cmd:         []string{"sh", "-c", script},
+		LogPath:     logPath,
+		Timeout:     150 * time.Millisecond,
+		MaxTimeout:  2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("expected streaming command not to time out on active output, got res=%+v err=%v", res, err)
+	}
+	if res.TimedOut || res.ExitCode != 0 {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+}
+
+func TestRunCommandMaxTimeoutEnforcesHardCap(t *testing.T) {
+	broker := NewBroker()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "max-cap.log")
+
+	script := `
+while true; do
+  echo "keepalive"
+  sleep 0.04
+done
+`
+	start := time.Now()
+	res, err := RunCommand(context.Background(), broker, RunSpec{
+		ChangeID:    "chg-max",
+		PatchsetNum: 1,
+		Actor:       "chatty",
+		Workdir:     dir,
+		Cmd:         []string{"sh", "-c", script},
+		LogPath:     logPath,
+		Timeout:     200 * time.Millisecond,
+		MaxTimeout:  250 * time.Millisecond,
+	})
+	elapsed := time.Since(start)
+	if err == nil || !res.TimedOut {
+		t.Fatalf("expected MaxTimeout error, got res=%+v err=%v", res, err)
+	}
+	if !strings.Contains(err.Error(), "max duration") {
+		t.Fatalf("expected max duration error message, got %v", err)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("expected MaxTimeout to kill process promptly, took %s", elapsed)
+	}
+}
+
+func TestRunCommandStreamsParsedJSONLEvents(t *testing.T) {
+	broker := NewBroker()
+	ch, unsub := broker.Subscribe("chg-jsonl")
+	defer unsub()
+
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "pi.log")
+	script := `
+printf '%s\n' '{"type":"agent_start"}'
+printf '%s\n' '{"type":"tool_execution_start","toolCallId":"t1","toolName":"read","args":{"path":"go.mod"}}'
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"t1","toolName":"read","isError":false,"durationMs":15,"result":"ok"}'
+printf '%s\n' '{"type":"agent_end"}'
+`
+	res, err := RunCommand(context.Background(), broker, RunSpec{
+		ChangeID:    "chg-jsonl",
+		PatchsetNum: 1,
+		Actor:       "pi",
+		Workdir:     dir,
+		Cmd:         []string{"sh", "-c", script},
+		LogPath:     logPath,
+		Timeout:     5 * time.Second,
+	})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("RunCommand failed: res=%+v err=%v", res, err)
+	}
+
+	var combinedText strings.Builder
+	var lastFormat, lastActivity string
+	var totalSteps int
+	stepsByID := make(map[string]StreamStep)
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Type != EventLog {
+				continue
+			}
+			chunk, ok := ev.Data.(LogChunk)
+			if !ok {
+				continue
+			}
+			combinedText.WriteString(chunk.Text)
+			if chunk.Format != "" {
+				lastFormat = chunk.Format
+			}
+			if chunk.CurrentActivity != "" {
+				lastActivity = chunk.CurrentActivity
+			}
+			if chunk.StepCount > 0 {
+				totalSteps = chunk.StepCount
+			}
+			for _, st := range chunk.UpdatedSteps {
+				stepsByID[st.ID] = st
+			}
+		default:
+			goto done
+		}
+	}
+done:
+	rawBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if combinedText.String() != string(rawBytes) {
+		t.Fatalf("raw log text mismatch:\ngot:  %q\nwant: %q", combinedText.String(), string(rawBytes))
+	}
+	if lastFormat != LogFormatJSONL || lastActivity != "Completed" || totalSteps != 1 {
+		t.Fatalf("unexpected streamed metadata: format=%q activity=%q steps=%d", lastFormat, lastActivity, totalSteps)
+	}
+	st, ok := stepsByID["tool:t1"]
+	if !ok || st.Title != "Tool: read go.mod" || st.Status != StepStatusDone || st.DurationMs != 15 {
+		t.Fatalf("unexpected tool step: %+v", st)
+	}
+}
+
+func TestRunCommandFlushesMetadataOnlyFinalUpdate(t *testing.T) {
+	broker := NewBroker()
+	ch, unsub := broker.Subscribe("chg-meta-flush")
+	defer unsub()
+
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "pi-trailing.log")
+	script := `
+printf '%s\n' '{"type":"agent_start"}'
+printf '%s' '{"type":"agent_end"}'
+sleep 0.25
+`
+	res, err := RunCommand(context.Background(), broker, RunSpec{
+		ChangeID:    "chg-meta-flush",
+		PatchsetNum: 1,
+		Actor:       "pi",
+		Workdir:     dir,
+		Cmd:         []string{"sh", "-c", script},
+		LogPath:     logPath,
+		Timeout:     5 * time.Second,
+	})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("RunCommand failed: res=%+v err=%v", res, err)
+	}
+
+	var activities []string
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Type != EventLog {
+				continue
+			}
+			chunk, ok := ev.Data.(LogChunk)
+			if !ok {
+				continue
+			}
+			if chunk.CurrentActivity != "" {
+				activities = append(activities, chunk.CurrentActivity)
+			}
+		default:
+			goto done
+		}
+	}
+done:
+	if len(activities) == 0 || activities[len(activities)-1] != "Completed" {
+		t.Fatalf("expected final streamed activity 'Completed', got %v", activities)
+	}
+}
+
+func TestRunCommandLogChunkOffsetsAreMonotonicAndMatchFileSize(t *testing.T) {
+	broker := NewBroker()
+	ch, unsub := broker.Subscribe("chg-offsets")
+	defer unsub()
+
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "utf8.log")
+	script := `
+printf '%s\n' '{"type":"agent_start"}'
+printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"中文日志第一段"}}'
+sleep 0.15
+printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"第二段内容"}}'
+printf '%s' '{"type":"agent_end"}'
+sleep 0.15
+`
+	res, err := RunCommand(context.Background(), broker, RunSpec{
+		ChangeID:    "chg-offsets",
+		PatchsetNum: 1,
+		Actor:       "pi",
+		Workdir:     dir,
+		Cmd:         []string{"sh", "-c", script},
+		LogPath:     logPath,
+		Timeout:     5 * time.Second,
+	})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("RunCommand failed: res=%+v err=%v", res, err)
+	}
+
+	var prevSize int64
+	var chunks int
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Type != EventLog {
+				continue
+			}
+			chunk, ok := ev.Data.(LogChunk)
+			if !ok {
+				continue
+			}
+			chunks++
+			if chunk.Offset != prevSize {
+				t.Fatalf("chunk %d offset mismatch: got %d want %d", chunks, chunk.Offset, prevSize)
+			}
+			wantSize := chunk.Offset + int64(len(chunk.Text))
+			if chunk.Size != wantSize {
+				t.Fatalf("chunk %d size mismatch: got %d want %d", chunks, chunk.Size, wantSize)
+			}
+			prevSize = chunk.Size
+		default:
+			goto done
+		}
+	}
+done:
+	rawBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chunks == 0 || prevSize != int64(len(rawBytes)) {
+		t.Fatalf("expected chunks=%d final size=%d to equal file size=%d", chunks, prevSize, len(rawBytes))
+	}
+}
