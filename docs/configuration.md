@@ -32,6 +32,7 @@ reviewers:
   - actor: "pi"
     driver: "exec"
     timeout_sec: 600
+    max_timeout_sec: 1800
     cmd:
       - "pi"
       - "--no-session"
@@ -42,6 +43,8 @@ reviewers:
       - "--tools"
       - "read,grep,find,ls,mcp__*"
       - "-p"
+      - "--mode"
+      - "json"
       - "Review change {{.ChangeID}} patchset {{.Patchset}}. Working directory is {{.Worktree}}; pass cwd='{{.Worktree}}' to hgerrit MCP tools (get_inbox, get_file_diff, add_thread, vote)."
 
   # Harness subagent: upload_patchset returns pending_subagents for the current orchestrator to dispatch
@@ -71,7 +74,8 @@ pi mcp add hgerrit --url http://127.0.0.1:18080/mcp/reviewer/pi --exposure direc
 | `reviewers[].actor` | `string` | Required | Unique reviewer identifier; allows only `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-` without `..`, matching `/mcp/reviewer/<actor>` and log filenames |
 | `reviewers[].driver` | `string` | Required | `exec` (spawns an external CLI process) or `subagent` (dispatched by the current harness) |
 | `reviewers[].cmd` | `[]string` | `[]` | Required when `driver` is `exec`; supports Go template placeholders |
-| `reviewers[].timeout_sec` | `int` | `300` | Timeout in seconds for `exec` subprocesses (`0` resolves to `300`) |
+| `reviewers[].timeout_sec` | `int` | `300` | Inactivity (idle) timeout in seconds for `exec` subprocesses; resets whenever output is produced (`0` resolves to `300`) |
+| `reviewers[].max_timeout_sec` | `int` | `1800` | Hard total duration cap in seconds for `exec` subprocesses (`0` resolves to `max(1800, timeout_sec)`) |
 | `hooks.on_triage_ready` | `[]string` | `[]` | External command launched asynchronously when entering `CODE_ORCHESTRATOR_TRIAGE` |
 | `hooks.on_needs_human` | `[]string` | `[]` | External command launched asynchronously when entering `NEEDS_HUMAN` |
 
@@ -90,7 +94,7 @@ Both `reviewers[].cmd` and `hooks.*` command arrays support five Go `text/templa
 When `internal/runner` runs `verified` commands or `driver: "exec"` reviewer processes, it applies the following environment and logging setup:
 
 - **Environment injection**: Appends `NO_COLOR=1`, `TERM=dumb`, and `HGERRIT_AGENT=1` to suppress ANSI control codes and interactive progress bars while blocking spawned agents from invoking `HumanOnly` CLI commands.
-- **Dual-sink logging**: Merged stdout and stderr streams write in real time to `<git-common-dir>/hgerrit/logs/<change-id>/ps<N>/<actor>.log` and flush in `100 ms` batches to the in-memory SSE hub (`driver: "subagent"` runs execute outside subprocesses, so empty subprocess log cards for `subagent` actors stay hidden in the Web UI).
+- **Dual-sink and streaming JSONL parsing**: Merged stdout and stderr streams write raw bytes in real time to `<git-common-dir>/hgerrit/logs/<change-id>/ps<N>/<actor>.log` and flush in `100 ms` batches to the in-memory SSE hub. The runner automatically detects JSONL event streams from common harnesses (Pi `--mode json`, Claude Code `--output-format stream-json`, Codex CLI `exec --json`, and Gemini CLI `--output-format stream-json`), emitting incremental `current_activity` and `updated_steps` for the Web UI while falling back to plain text otherwise (`driver: "subagent"` runs execute outside subprocesses, so empty subprocess log cards for `subagent` actors stay hidden in the Web UI).
 
 ## Boundaries and limitations
 

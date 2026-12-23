@@ -46,6 +46,8 @@ reviewers:
       - "--tools"
       - "read,grep,find,ls,mcp__*"
       - "-p"
+      - "--mode"
+      - "json"
       - "Review change {{.ChangeID}} patchset {{.Patchset}}. Pass cwd='{{.Worktree}}' to hgerrit MCP tools."
   - actor: "neon"
     driver: "subagent"

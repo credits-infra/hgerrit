@@ -32,6 +32,7 @@ reviewers:
   - actor: "pi"
     driver: "exec"
     timeout_sec: 600
+    max_timeout_sec: 1800
     cmd:
       - "pi"
       - "--no-session"
@@ -42,6 +43,8 @@ reviewers:
       - "--tools"
       - "read,grep,find,ls,mcp__*"
       - "-p"
+      - "--mode"
+      - "json"
       - "Review change {{.ChangeID}} patchset {{.Patchset}}. Working directory is {{.Worktree}}; pass cwd='{{.Worktree}}' to hgerrit MCP tools (get_inbox, get_file_diff, add_thread, vote)."
 
   # 当前 Harness 协同方式：upload_patchset 返回待派发列表，由当前调度器启动 Sub-agent
@@ -71,7 +74,8 @@ pi mcp add hgerrit --url http://127.0.0.1:18080/mcp/reviewer/pi --exposure direc
 | `reviewers[].actor` | `string` | 必填 | Reviewer 的唯一名称，同一配置内不允许重复；仅允许 `A-Z`、`a-z`、`0-9`、`.`、`_`、`-` 且禁止 `..`，以便与 `/mcp/reviewer/<actor>` 和日志文件名对应 |
 | `reviewers[].driver` | `string` | 必填 | 支持 `exec`（启动外部 CLI 进程）和 `subagent`（由当前 Harness 调度） |
 | `reviewers[].cmd` | `[]string` | `[]` | 当 `driver` 为 `exec` 时必填，支持 Go 模板占位符 |
-| `reviewers[].timeout_sec` | `int` | `300` | 外部 `exec` 进程超时时间（秒），填写 `0` 时自动使用默认值 `300` |
+| `reviewers[].timeout_sec` | `int` | `300` | 外部 `exec` 进程静默超时时间（秒），子进程持续产生输出时会重置倒计时；填写 `0` 时自动使用默认值 `300` |
+| `reviewers[].max_timeout_sec` | `int` | `1800` | 外部 `exec` 进程总时长硬上限（秒），填写 `0` 时取 `1800` 与 `timeout_sec` 中的较大值 |
 | `hooks.on_triage_ready` | `[]string` | `[]` | 状态进入 `CODE_ORCHESTRATOR_TRIAGE` 后异步触发的外部命令 |
 | `hooks.on_needs_human` | `[]string` | `[]` | 状态进入 `NEEDS_HUMAN` 后异步触发的外部命令 |
 
@@ -90,7 +94,7 @@ pi mcp add hgerrit --url http://127.0.0.1:18080/mcp/reviewer/pi --exposure direc
 当 `internal/runner` 运行 `verified` 命令或 `driver: "exec"` 外部 Reviewer 进程时，会统一做以下运行环境准备：
 
 - **环境变量注入**：自动附加 `NO_COLOR=1`、`TERM=dumb` 与 `HGERRIT_AGENT=1`，抑制彩色控制符和交互式进度条干扰日志，同时确保子进程触发 `HumanOnly` 命令时能被本地终端检查拦截。
-- **双路日志采集**：命令的标准输出与标准错误会被合并，实时写入 `<git-common-dir>/hgerrit/logs/<change-id>/ps<N>/<actor>.log`，同时以 `100 ms` 为窗口批量推送到内存 SSE 频道供前端展示（`driver: "subagent"` 类型的运行过程不在外部进程中执行，页面默认隐藏该类型的空白执行日志卡片）。
+- **双路日志采集与 JSONL 流式识别**：命令的标准输出与标准错误会被合并，原样实时写入 `<git-common-dir>/hgerrit/logs/<change-id>/ps<N>/<actor>.log`，同时以 `100 ms` 为窗口批量推送到内存 SSE 频道。解析器会自动识别主流 Harness 的 JSONL 流式输出（包括 Pi `--mode json`、Claude Code `--output-format stream-json`、Codex CLI `exec --json` 与 Gemini CLI `--output-format stream-json`），提取实时活动摘要 `current_activity` 与结构化步骤列表供前端展示；普通文本日志则自动保持纯文本模式（`driver: "subagent"` 类型的运行过程不在外部进程中执行，页面默认隐藏该类型的空白执行日志卡片）。
 
 ## 边界与限制
 

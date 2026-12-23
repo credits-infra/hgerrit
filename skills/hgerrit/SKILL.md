@@ -61,6 +61,8 @@ reviewers:
       - "--tools"
       - "read,grep,find,ls,mcp__*"
       - "-p"
+      - "--mode"
+      - "json"
       - >-
         Review change {{.ChangeID}} patchset {{.Patchset}} as reviewer {{.Actor}}.
         Working directory is {{.Worktree}}.
