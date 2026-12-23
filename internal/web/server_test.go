@@ -765,3 +765,196 @@ func extractCSSRuleBlock(t *testing.T, html, selector string) string {
 		return trimmed[1:closeIdx]
 	}
 }
+
+func TestStreamStateMachineAndRerunLogTruncationBehavior(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	initTestRepoDir(t, repo)
+	pool := daemon.NewPool(filepath.Join(t.TempDir(), "repos.json"), time.Minute)
+	defer pool.Close()
+
+	ctx := context.Background()
+	re, err := pool.GetOrLoad(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := re.Engine.CreateChange(ctx, "orch", "Rerun truncation and SSE state machine test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	logPath := runner.LogPath(re.GitCommonDir, ch.ID, 1, "pi-rerun")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := NewDaemonServer(pool, DaemonOptions{
+		ListenAddr: "127.0.0.1:0",
+		TokenPath:  filepath.Join(t.TempDir(), "ui.token"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	baseURL, err := srv.Start(srvCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fetchLog := func() struct {
+		Log             string              `json:"log"`
+		Size            int                 `json:"size"`
+		CurrentActivity string              `json:"current_activity"`
+		Steps           []runner.StreamStep `json:"steps"`
+	} {
+		t.Helper()
+		resp, err := http.Get(baseURL + "/api/repos/" + re.RepoID + "/changes/" + ch.ID + "/logs/1/pi-rerun")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Log             string              `json:"log"`
+			Size            int                 `json:"size"`
+			CurrentActivity string              `json:"current_activity"`
+			Steps           []runner.StreamStep `json:"steps"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	firstLog := `{"type":"agent_start"}` + "\n" +
+		`{"type":"tool_execution_start","toolCallId":"old-1","toolName":"read","args":{"path":"old.go"}}` + "\n"
+	if err := os.WriteFile(logPath, []byte(firstLog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snap1 := fetchLog()
+	if snap1.Size != len(firstLog) || snap1.Log != firstLog || len(snap1.Steps) != 1 || snap1.Steps[0].ID != "tool:old-1" {
+		t.Fatalf("unexpected initial log snapshot: %+v", snap1)
+	}
+
+	shorterRerun := `{"type":"agent_start"}` + "\n"
+	if err := os.WriteFile(logPath, []byte(shorterRerun), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snap2 := fetchLog()
+	if snap2.Size != len(shorterRerun) || snap2.Log != shorterRerun || len(snap2.Steps) != 0 {
+		t.Fatalf("expected truncated shorter rerun snapshot without stale steps, got %+v", snap2)
+	}
+
+	longerRerun := `{"type":"agent_start"}` + "\n" +
+		`{"type":"tool_execution_start","toolCallId":"new-2","toolName":"grep","args":{"pattern":"ServeHTTP"}}` + "\n" +
+		`{"type":"agent_end"}` + "\n"
+	if err := os.WriteFile(logPath, []byte(longerRerun), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snap3 := fetchLog()
+	if snap3.Size != len(longerRerun) || snap3.Log != longerRerun || len(snap3.Steps) != 1 || snap3.Steps[0].ID != "tool:new-2" || snap3.CurrentActivity != "Completed" {
+		t.Fatalf("expected longer rerun snapshot to replace old content cleanly, got %+v", snap3)
+	}
+
+	rootResp, err := http.Get(baseURL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	htmlBytes, _ := io.ReadAll(rootResp.Body)
+	rootResp.Body.Close()
+	html := string(htmlBytes)
+
+	const beginMarker = "// BEGIN_STREAM_STATE_MACHINE"
+	const endMarker = "// END_STREAM_STATE_MACHINE"
+	bIdx := strings.Index(html, beginMarker)
+	eIdx := strings.Index(html, endMarker)
+	if bIdx < 0 || eIdx <= bIdx {
+		t.Fatal("missing stream state-machine markers in embedded index.html")
+	}
+	smBlock := html[bIdx+len(beginMarker) : eIdx]
+	for _, want := range []string{"ignoreBOM: true", "rawOverlapMatches", "applyLogChunkToStream", "applyHydrateSnapshotToStream", "resetRunStreamEpisode"} {
+		if !strings.Contains(smBlock, want) {
+			t.Fatalf("extracted stream state-machine block missing %q", want)
+		}
+	}
+	if !strings.Contains(html, "reconcileRunCardAsRunning") {
+		t.Fatal("embedded index.html missing reconcileRunCardAsRunning")
+	}
+
+	if nodePath, err := exec.LookPath("node"); err == nil {
+		jsTest := `
+const assert = require('node:assert/strict');
+const runStreams = new Map();
+` + smBlock + `
+
+// 1. Hydrated-ahead snapshot followed by older overlapping SSE chunk -> ignored, no dup/reset
+{
+  const s = getOrCreateRunStream('k1');
+  applyHydrateSnapshotToStream(s, {
+    log: 'hello world\nsecond line\n',
+    size: 24,
+    format: 'plain',
+    current_activity: 'second line',
+    step_count: 1,
+    steps: [{ id: 's1', kind: 'text', title: 'T', status: 'done' }]
+  });
+  const res = applyLogChunkToStream(s, { offset: 0, size: 12, text: 'hello world\n' }, 'k1');
+  assert.equal(res.ignored, true);
+  assert.equal(res.episodeReset, false);
+  assert.equal(s.rawText, 'hello world\nsecond line\n');
+  assert.equal(s.stepOrder.length, 1);
+}
+
+// 2. Rerun with smaller first chunk -> episodeReset, old steps cleared, new text kept
+{
+  const s = getOrCreateRunStream('k2');
+  applyLogChunkToStream(s, { offset: 0, size: 20, text: 'old-episode-payload\n', updated_steps: [{ id: 'old', kind: 'tool', title: 'Old', status: 'done' }] }, 'k2');
+  const res = applyLogChunkToStream(s, { offset: 0, size: 5, text: 'new!\n' }, 'k2');
+  assert.equal(res.episodeReset, true);
+  assert.equal(s.rawText, 'new!\n');
+  assert.equal(s.rawBytes, 5);
+  assert.equal(s.stepOrder.length, 0);
+}
+
+// 3. Rerun with larger first chunk (no size regression) -> overlap mismatch triggers reset
+{
+  const s = getOrCreateRunStream('k3');
+  applyLogChunkToStream(s, { offset: 0, size: 10, text: 'short run\n', updated_steps: [{ id: 'old', kind: 'tool', title: 'Old', status: 'done' }] }, 'k3');
+  const res = applyLogChunkToStream(s, { offset: 0, size: 28, text: 'brand new longer run output\n' }, 'k3');
+  assert.equal(res.episodeReset, true);
+  assert.equal(s.rawText, 'brand new longer run output\n');
+  assert.equal(s.stepOrder.length, 0);
+}
+
+// 4. Gap (offset > rawBytes) -> triggers hydration without splicing hole, snapshot repairs
+{
+  const s = getOrCreateRunStream('k4');
+  applyLogChunkToStream(s, { offset: 0, size: 5, text: 'aaaa\n' }, 'k4');
+  const res = applyLogChunkToStream(s, { offset: 10, size: 15, text: 'cccc\n' }, 'k4');
+  assert.equal(res.scheduleHydrate, true);
+  assert.equal(s.needsHydrate, true);
+  assert.equal(s.rawText, 'aaaa\n');
+  assert.equal(s.rawBytes, 5);
+  applyHydrateSnapshotToStream(s, { log: 'aaaa\nbbbb\ncccc\n', size: 15, format: 'plain' });
+  assert.equal(s.rawText, 'aaaa\nbbbb\ncccc\n');
+  assert.equal(s.needsHydrate, false);
+}
+
+// 5. U+FFFD and leading BOM -> conservative, no false episodeReset
+{
+  const s = getOrCreateRunStream('k5');
+  applyHydrateSnapshotToStream(s, { log: '\uFEFFabc\uFFFDdef', size: 12, format: 'plain' });
+  const r1 = applyLogChunkToStream(s, { offset: 0, size: 6, text: '\uFEFFab?' }, 'k5');
+  assert.equal(r1.episodeReset, false);
+  const s2 = getOrCreateRunStream('k6');
+  applyHydrateSnapshotToStream(s2, { log: 'abc\uFFFDdef', size: 9, format: 'plain' });
+  const r2 = applyLogChunkToStream(s2, { offset: 0, size: 5, text: 'xyz\uFFFD' }, 'k6');
+  assert.equal(r2.episodeReset, false);
+}
+`
+		cmd := exec.Command(nodePath, "-e", jsTest)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("node stream state-machine test failed: %v\n%s", err, string(out))
+		}
+	}
+}

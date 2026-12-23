@@ -817,8 +817,9 @@
       const expandedSteps = new Set();
       const runViewModes = new Map();
 
+      // BEGIN_STREAM_STATE_MACHINE
       const utf8Encoder = new TextEncoder();
-      const utf8Decoder = new TextDecoder();
+      const utf8Decoder = new TextDecoder('utf-8', { ignoreBOM: true });
       function utf8ByteLen(str) {
         return str ? utf8Encoder.encode(str).length : 0;
       }
@@ -827,6 +828,23 @@
         const bytes = utf8Encoder.encode(str);
         if (skipBytes >= bytes.length) return '';
         return utf8Decoder.decode(bytes.subarray(skipBytes));
+      }
+      function rawOverlapMatches(stream, offset, size, textChunk) {
+        const overlapStart = Math.max(offset, stream.rawStartBytes);
+        const overlapEnd = Math.min(size, stream.rawBytes);
+        if (overlapEnd <= overlapStart || !textChunk || !stream.rawText) return true;
+        if (textChunk.includes('\uFFFD') || stream.rawText.includes('\uFFFD')) return true;
+        const streamBytes = utf8Encoder.encode(stream.rawText);
+        const chunkBytes = utf8Encoder.encode(textChunk);
+        if (streamBytes.length !== stream.rawBytes - stream.rawStartBytes) return true;
+        if (chunkBytes.length !== size - offset) return true;
+        const sStart = overlapStart - stream.rawStartBytes;
+        const cStart = overlapStart - offset;
+        const len = overlapEnd - overlapStart;
+        for (let i = 0; i < len; i++) {
+          if (streamBytes[sStart + i] !== chunkBytes[cStart + i]) return false;
+        }
+        return true;
       }
 
       function getOrCreateRunStream(key) {
@@ -841,13 +859,39 @@
             rawText: '',
             rawStartBytes: 0,
             rawBytes: 0,
+            lastSSEBytes: 0,
             hasRawData: false,
+            needsHydrate: false,
+            episode: 0,
             hydrated: false,
             hydrating: false
           };
           runStreams.set(key, s);
         }
         return s;
+      }
+
+      function resetRunStreamEpisode(stream, key) {
+        stream.format = 'plain';
+        stream.currentActivity = '';
+        stream.stepCount = 0;
+        stream.stepsById.clear();
+        stream.stepOrder = [];
+        stream.rawText = '';
+        stream.rawStartBytes = 0;
+        stream.rawBytes = 0;
+        stream.lastSSEBytes = 0;
+        stream.hasRawData = false;
+        stream.needsHydrate = false;
+        stream.hydrated = false;
+        stream.hydrating = false;
+        stream.episode += 1;
+        if (typeof expandedSteps !== 'undefined') {
+          const stepPrefix = `${key}::`;
+          for (const sk of [...expandedSteps]) {
+            if (sk.startsWith(stepPrefix)) expandedSteps.delete(sk);
+          }
+        }
       }
 
       function mergeStepsIntoStream(stream, steps) {
@@ -865,6 +909,137 @@
           for (const id of evicted) stream.stepsById.delete(id);
         }
       }
+
+      function applyLogChunkToStream(stream, data, key) {
+        const textChunk = data.text || '';
+        const hasOffsets = typeof data.offset === 'number' && typeof data.size === 'number';
+        let episodeReset = false;
+        let scheduleHydrate = false;
+        if (hasOffsets) {
+          const overlapMismatch =
+            stream.hasRawData &&
+            Boolean(textChunk) &&
+            data.offset < stream.rawBytes &&
+            data.size > stream.rawStartBytes &&
+            !rawOverlapMatches(stream, data.offset, data.size, textChunk);
+          const isNewEpisode =
+            (stream.lastSSEBytes > 0 && data.size < stream.lastSSEBytes) ||
+            overlapMismatch;
+          if (isNewEpisode) {
+            resetRunStreamEpisode(stream, key);
+            episodeReset = true;
+          } else if (stream.hasRawData && data.size < stream.rawBytes) {
+            stream.lastSSEBytes = Math.max(stream.lastSSEBytes, data.size);
+            return { ignored: true, episodeReset: false, scheduleHydrate: false };
+          }
+          stream.lastSSEBytes = Math.max(stream.lastSSEBytes, data.size);
+          if (textChunk) {
+            if (!stream.hasRawData) {
+              stream.rawStartBytes = data.offset;
+              stream.rawBytes = data.size;
+              stream.rawText = textChunk;
+              stream.hasRawData = data.size > data.offset;
+              if (data.offset > 0) {
+                stream.needsHydrate = true;
+                scheduleHydrate = true;
+              }
+            } else if (data.offset > stream.rawBytes) {
+              stream.needsHydrate = true;
+              scheduleHydrate = true;
+            } else if (data.size > stream.rawBytes) {
+              if (data.offset < stream.rawBytes) {
+                stream.rawText += sliceUtf8Tail(textChunk, stream.rawBytes - data.offset);
+              } else {
+                stream.rawText += textChunk;
+              }
+              stream.rawBytes = data.size;
+            }
+          } else if (data.size > stream.rawBytes) {
+            stream.needsHydrate = true;
+            scheduleHydrate = true;
+          }
+        } else if (textChunk) {
+          stream.rawText += textChunk;
+          stream.rawBytes += utf8ByteLen(textChunk);
+          stream.hasRawData = true;
+        }
+        if (data.format) stream.format = data.format;
+        if (data.current_activity) {
+          stream.currentActivity = data.current_activity;
+        } else if (stream.format !== 'jsonl' && textChunk) {
+          const lines = textChunk.split('\n').map((s) => s.trim()).filter(Boolean);
+          if (lines.length > 0) {
+            stream.currentActivity = lines[lines.length - 1].slice(0, 160);
+          }
+        }
+        if (typeof data.step_count === 'number') {
+          stream.stepCount = Math.max(stream.stepCount, data.step_count);
+        }
+        if (Array.isArray(data.updated_steps) && data.updated_steps.length > 0) {
+          mergeStepsIntoStream(stream, data.updated_steps);
+        }
+        return { ignored: false, episodeReset, scheduleHydrate };
+      }
+
+      function applyHydrateSnapshotToStream(stream, data) {
+        stream.hydrated = true;
+        const logText = data.log || '';
+        const snapBytes = typeof data.size === 'number' ? data.size : utf8ByteLen(logText);
+        const snapshotIsFresher = !stream.hasRawData || snapBytes >= stream.rawBytes;
+        if (snapshotIsFresher) {
+          stream.rawText = logText;
+          stream.rawStartBytes = 0;
+          stream.rawBytes = snapBytes;
+          stream.hasRawData = snapBytes > 0;
+          if (snapBytes >= stream.lastSSEBytes) {
+            stream.needsHydrate = false;
+          }
+        } else if (stream.rawStartBytes > 0) {
+          if (snapBytes >= stream.rawStartBytes) {
+            stream.rawText = logText + sliceUtf8Tail(stream.rawText, snapBytes - stream.rawStartBytes);
+          } else {
+            stream.rawText = logText + stream.rawText;
+          }
+          stream.rawStartBytes = 0;
+          if (stream.rawBytes >= stream.lastSSEBytes) {
+            stream.needsHydrate = false;
+          }
+        }
+        if (data.format && (snapshotIsFresher || stream.format === 'plain')) {
+          stream.format = data.format;
+        }
+        if (data.current_activity && (snapshotIsFresher || !stream.currentActivity)) {
+          stream.currentActivity = data.current_activity;
+        }
+        if (typeof data.step_count === 'number') {
+          stream.stepCount = Math.max(stream.stepCount, data.step_count);
+        }
+        if (Array.isArray(data.steps) && data.steps.length > 0) {
+          if (snapshotIsFresher) {
+            stream.stepsById.clear();
+            stream.stepOrder = [];
+            for (const st of data.steps) {
+              if (!st || !st.id) continue;
+              stream.stepOrder.push(st.id);
+              stream.stepsById.set(st.id, st);
+            }
+          } else {
+            const missingIds = [];
+            for (const st of data.steps) {
+              if (!st || !st.id) continue;
+              if (!stream.stepsById.has(st.id)) {
+                missingIds.push(st.id);
+                stream.stepsById.set(st.id, st);
+              }
+            }
+            if (missingIds.length > 0) {
+              stream.stepOrder = missingIds.concat(stream.stepOrder);
+            }
+          }
+        }
+        return { snapBytes, snapshotIsFresher };
+      }
+      // END_STREAM_STATE_MACHINE
 
       const announcer = document.createElement('div');
       announcer.setAttribute('aria-live', 'polite');
@@ -1196,10 +1371,10 @@
           const isExpanded = expandedRuns.has(key);
           const scoreBadge = vote ? `<span class="${scoreTagClass(vote.score)}">${vote.score > 0 ? '+' + vote.score : vote.score}</span>` : '';
           const statusTag = statusUpper === 'FAILED'
-            ? '<span class="tag tag-error">FAILED</span>'
+            ? '<span class="tag tag-error run-status-tag">FAILED</span>'
             : statusUpper === 'RUNNING'
-              ? '<span class="tag tag-info">RUNNING</span>'
-              : `<span class="tag tag-success">${escapeHTML(statusUpper)}</span>`;
+              ? '<span class="tag tag-info run-status-tag">RUNNING</span>'
+              : `<span class="tag tag-success run-status-tag">${escapeHTML(statusUpper)}</span>`;
 
           card.innerHTML = `
             <div class="run-head">
@@ -1375,6 +1550,21 @@
         bodyEl.appendChild(list);
       }
 
+      function reconcileRunCardAsRunning(card) {
+        if (!card || card.dataset.runStatus === 'RUNNING') return;
+        card.dataset.runStatus = 'RUNNING';
+        card.className = 'run-card running';
+        const statusTag = card.querySelector('.run-status-tag');
+        if (statusTag) {
+          statusTag.className = 'tag tag-info run-status-tag';
+          statusTag.textContent = 'RUNNING';
+        }
+        const dotEl = card.querySelector('.activity-dot');
+        if (dotEl) dotEl.className = 'activity-dot running';
+        const labelEl = card.querySelector('.activity-label');
+        if (labelEl) labelEl.textContent = 'Current running:';
+      }
+
       function updateRunCardFromStream(key, updatedSteps) {
         const card = document.querySelector(`.run-card[data-run-key="${CSS.escape(key)}"]`);
         if (!card) return;
@@ -1427,58 +1617,15 @@
       async function hydrateRunStream(psNum, actor, key) {
         const stream = getOrCreateRunStream(key);
         if (stream.hydrating) return;
+        const reqEpisode = stream.episode;
+        let hadError = false;
+        let snapBytes = 0;
         stream.hydrating = true;
         try {
           const data = await fetchJSON(`${apiBase()}/logs/${psNum}/${encodeURIComponent(actor)}`);
-          stream.hydrated = true;
-          const logText = data.log || '';
-          const snapBytes = typeof data.size === 'number' ? data.size : utf8ByteLen(logText);
-          const snapshotIsFresher = !stream.hasRawData || snapBytes >= stream.rawBytes;
-          if (snapshotIsFresher) {
-            stream.rawText = logText;
-            stream.rawStartBytes = 0;
-            stream.rawBytes = snapBytes;
-            stream.hasRawData = snapBytes > 0;
-          } else if (stream.rawStartBytes > 0) {
-            if (snapBytes >= stream.rawStartBytes) {
-              stream.rawText = logText + sliceUtf8Tail(stream.rawText, snapBytes - stream.rawStartBytes);
-            } else {
-              stream.rawText = logText + stream.rawText;
-            }
-            stream.rawStartBytes = 0;
-          }
-          if (data.format && (snapshotIsFresher || stream.format === 'plain')) {
-            stream.format = data.format;
-          }
-          if (data.current_activity && (snapshotIsFresher || !stream.currentActivity)) {
-            stream.currentActivity = data.current_activity;
-          }
-          if (typeof data.step_count === 'number') {
-            stream.stepCount = Math.max(stream.stepCount, data.step_count);
-          }
-          if (Array.isArray(data.steps) && data.steps.length > 0) {
-            if (snapshotIsFresher) {
-              stream.stepsById.clear();
-              stream.stepOrder = [];
-              for (const st of data.steps) {
-                if (!st || !st.id) continue;
-                stream.stepOrder.push(st.id);
-                stream.stepsById.set(st.id, st);
-              }
-            } else {
-              const missingIds = [];
-              for (const st of data.steps) {
-                if (!st || !st.id) continue;
-                if (!stream.stepsById.has(st.id)) {
-                  missingIds.push(st.id);
-                  stream.stepsById.set(st.id, st);
-                }
-              }
-              if (missingIds.length > 0) {
-                stream.stepOrder = missingIds.concat(stream.stepOrder);
-              }
-            }
-          }
+          if (runStreams.get(key) !== stream || stream.episode !== reqEpisode) return;
+          const snapRes = applyHydrateSnapshotToStream(stream, data);
+          snapBytes = snapRes.snapBytes;
           const card = document.querySelector(`.run-card[data-run-key="${CSS.escape(key)}"]`);
           if (card) {
             if (expandedRuns.has(key)) {
@@ -1487,12 +1634,21 @@
             updateRunCardFromStream(key, null);
           }
         } catch (err) {
-          if (!stream.currentActivity) {
-            stream.currentActivity = 'Failed to load log: ' + err.message;
+          hadError = true;
+          if (runStreams.get(key) === stream && stream.episode === reqEpisode) {
+            if (!stream.currentActivity) {
+              stream.currentActivity = 'Failed to load log: ' + err.message;
+            }
+            updateRunCardFromStream(key, null);
           }
-          updateRunCardFromStream(key, null);
         } finally {
-          stream.hydrating = false;
+          if (stream.episode === reqEpisode) {
+            stream.hydrating = false;
+            if (!hadError && runStreams.get(key) === stream && stream.needsHydrate && snapBytes < stream.lastSSEBytes) {
+              stream.needsHydrate = false;
+              hydrateRunStream(psNum, actor, key);
+            }
+          }
         }
       }
 
@@ -1843,50 +1999,24 @@
           if (ge.repo_id !== activeRepoID || ev.change_id !== activeChangeID) return;
           const key = `${ge.repo_id}:${ev.change_id}:${ev.patchset}:${ev.actor}`;
           const data = ev.data || {};
-          const textChunk = data.text || '';
-
           const stream = getOrCreateRunStream(key);
-          const hasOffsets = typeof data.offset === 'number' && typeof data.size === 'number';
-          if (hasOffsets) {
-            if (stream.hasRawData && data.size < stream.rawBytes) return;
-            if (textChunk) {
-              if (!stream.hasRawData) {
-                stream.rawStartBytes = data.offset;
-                stream.rawBytes = data.size;
-                stream.rawText = textChunk;
-                stream.hasRawData = data.size > data.offset;
-              } else if (data.size > stream.rawBytes) {
-                if (data.offset < stream.rawBytes) {
-                  stream.rawText += sliceUtf8Tail(textChunk, stream.rawBytes - data.offset);
-                } else {
-                  stream.rawText += textChunk;
-                }
-                stream.rawBytes = data.size;
+          const res = applyLogChunkToStream(stream, data, key);
+          if (res.ignored) return;
+          if (res.episodeReset) {
+            const card = document.querySelector(`.run-card[data-run-key="${CSS.escape(key)}"]`);
+            if (card) {
+              reconcileRunCardAsRunning(card);
+              if (expandedRuns.has(key)) {
+                renderRunDrawer(card, key, ev.patchset, ev.actor);
               }
-            } else if (data.size > stream.rawBytes) {
-              stream.rawBytes = data.size;
             }
-          } else if (textChunk) {
-            stream.rawText += textChunk;
-            stream.rawBytes += utf8ByteLen(textChunk);
-            stream.hasRawData = true;
+            updateRunCardFromStream(key, null);
+          } else {
+            updateRunCardFromStream(key, data.updated_steps);
           }
-          if (data.format) stream.format = data.format;
-          if (data.current_activity) {
-            stream.currentActivity = data.current_activity;
-          } else if (stream.format !== 'jsonl' && textChunk) {
-            const lines = textChunk.split('\n').map((s) => s.trim()).filter(Boolean);
-            if (lines.length > 0) {
-              stream.currentActivity = lines[lines.length - 1].slice(0, 160);
-            }
+          if (res.scheduleHydrate) {
+            hydrateRunStream(ev.patchset, ev.actor, key);
           }
-          if (typeof data.step_count === 'number') {
-            stream.stepCount = Math.max(stream.stepCount, data.step_count);
-          }
-          if (Array.isArray(data.updated_steps) && data.updated_steps.length > 0) {
-            mergeStepsIntoStream(stream, data.updated_steps);
-          }
-          updateRunCardFromStream(key, data.updated_steps);
         });
         for (const evType of ['state', 'vote', 'thread', 'patchset', 'run_status']) {
           sseSource.addEventListener(evType, (e) => {
