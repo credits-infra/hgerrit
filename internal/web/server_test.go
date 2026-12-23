@@ -656,6 +656,36 @@ func TestServeChangeLogReturnsParsedJSONLStepsAndEmbeddedUIHasActivityBar(t *tes
 			t.Fatalf("embedded index.html missing expected streaming UI marker %q", want)
 		}
 	}
+	for _, sel := range []string{".run-list", ".step-list"} {
+		block := extractCSSRuleBlock(t, html, sel)
+		for _, prop := range []string{"grid-template-columns: minmax(0, 1fr)", "min-width: 0"} {
+			if !strings.Contains(block, prop) {
+				t.Fatalf("CSS rule %s missing %q: %s", sel, prop, block)
+			}
+		}
+	}
+	for _, sel := range []string{".run-card", ".run-drawer", ".run-drawer-body", ".step-item"} {
+		block := extractCSSRuleBlock(t, html, sel)
+		for _, prop := range []string{"min-width: 0", "max-width: 100%"} {
+			if !strings.Contains(block, prop) {
+				t.Fatalf("CSS rule %s missing %q: %s", sel, prop, block)
+			}
+		}
+		if strings.Contains(block, "overflow: hidden") {
+			t.Fatalf("CSS rule %s should not clip focus outlines with overflow: hidden: %s", sel, block)
+		}
+	}
+	for _, sel := range []string{".log-pre", ".step-body"} {
+		block := extractCSSRuleBlock(t, html, sel)
+		for _, prop := range []string{"max-width: 100%", "overflow-y: auto", "white-space: pre-wrap", "overflow-wrap: anywhere"} {
+			if !strings.Contains(block, prop) {
+				t.Fatalf("CSS rule %s missing %q: %s", sel, prop, block)
+			}
+		}
+		if strings.Contains(block, "overflow-x: auto") {
+			t.Fatalf("CSS rule %s should not carry inert overflow-x: auto: %s", sel, block)
+		}
+	}
 
 	// In-progress JSONL log ending mid-JSON line must not produce a phantom raw step.
 	liveLogPath := runner.LogPath(re.GitCommonDir, ch.ID, 1, "pi-live")
@@ -686,5 +716,44 @@ func TestServeChangeLogReturnsParsedJSONLStepsAndEmbeddedUIHasActivityBar(t *tes
 	}
 	if liveParsed.CurrentActivity != "Tool: grep ServeHTTP" {
 		t.Fatalf("expected CurrentActivity='Tool: grep ServeHTTP', got %q", liveParsed.CurrentActivity)
+	}
+}
+
+func extractCSSRuleBlock(t *testing.T, html, selector string) string {
+	t.Helper()
+	styleStart := strings.Index(html, "<style>")
+	if styleStart < 0 {
+		t.Fatal("missing <style> block in embedded index.html")
+	}
+	styleEnd := strings.Index(html[styleStart:], "</style>")
+	if styleEnd < 0 {
+		t.Fatal("unterminated <style> block in embedded index.html")
+	}
+	css := html[styleStart : styleStart+styleEnd]
+	offset := 0
+	for {
+		idx := strings.Index(css[offset:], selector)
+		if idx < 0 {
+			t.Fatalf("CSS selector %q not found in <style>", selector)
+		}
+		abs := offset + idx
+		if abs > 0 {
+			prev := css[abs-1]
+			if prev != '\n' && prev != '\r' && prev != ' ' && prev != '\t' && prev != '}' && prev != '{' && prev != ',' {
+				offset = abs + len(selector)
+				continue
+			}
+		}
+		rest := css[abs+len(selector):]
+		trimmed := strings.TrimLeft(rest, " \t\r\n")
+		if !strings.HasPrefix(trimmed, "{") {
+			offset = abs + len(selector)
+			continue
+		}
+		closeIdx := strings.IndexByte(trimmed, '}')
+		if closeIdx < 0 {
+			t.Fatalf("unterminated CSS rule block for %q", selector)
+		}
+		return trimmed[1:closeIdx]
 	}
 }

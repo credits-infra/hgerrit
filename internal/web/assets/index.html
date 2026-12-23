@@ -353,12 +353,19 @@
       }
     }
 
-    .run-list { display: grid; gap: 8px; }
+    .run-list {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 8px;
+      min-width: 0;
+    }
     .run-card {
       border: 1px solid var(--color-outline-variant);
       border-radius: var(--radius);
       padding: 10px 12px;
       background: var(--color-surface-container);
+      min-width: 0;
+      max-width: 100%;
     }
     .run-card.failed { border-color: var(--color-error-border); background: var(--color-error-bg); }
     .run-card.running { border-color: var(--color-info-border); background: var(--color-info-bg); }
@@ -368,12 +375,18 @@
       justify-content: space-between;
       gap: 8px;
       flex-wrap: wrap;
+      min-width: 0;
+    }
+    .run-head details {
+      min-width: 0;
+      max-width: 100%;
     }
     .run-meta {
       display: flex;
       align-items: center;
       gap: 8px;
       flex-wrap: wrap;
+      min-width: 0;
     }
     .log-pre {
       margin: 8px 0 0 0;
@@ -384,10 +397,12 @@
       font-family: var(--font-code);
       font-size: 12px;
       line-height: 18px;
+      max-width: 100%;
       max-height: 240px;
       overflow-y: auto;
       white-space: pre-wrap;
       word-break: break-word;
+      overflow-wrap: anywhere;
     }
     .btn-sm {
       height: 26px;
@@ -441,12 +456,20 @@
       margin-top: 8px;
       border-top: 1px solid var(--color-outline-variant);
       padding-top: 8px;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .run-drawer-body {
+      min-width: 0;
+      max-width: 100%;
     }
     .log-mode-tabs {
       display: flex;
       align-items: center;
       gap: 6px;
       margin-bottom: 8px;
+      flex-wrap: wrap;
+      min-width: 0;
     }
     .log-mode-tab.active {
       background: var(--color-primary);
@@ -455,13 +478,17 @@
     }
     .step-list {
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
       gap: 6px;
+      min-width: 0;
     }
     .step-item {
       border: 1px solid var(--color-outline-variant);
       border-radius: var(--radius);
       background: var(--color-surface);
       padding: 6px 10px;
+      min-width: 0;
+      max-width: 100%;
     }
     .step-item.error {
       border-color: var(--color-error-border);
@@ -495,10 +522,12 @@
       font-family: var(--font-code);
       font-size: 12px;
       line-height: 17px;
+      max-width: 100%;
       max-height: 220px;
       overflow-y: auto;
       white-space: pre-wrap;
       word-break: break-word;
+      overflow-wrap: anywhere;
     }
 
     details > summary {
