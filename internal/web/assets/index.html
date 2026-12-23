@@ -389,6 +389,117 @@
       white-space: pre-wrap;
       word-break: break-word;
     }
+    .btn-sm {
+      height: 26px;
+      padding: 0 10px;
+      font-size: 12px;
+    }
+    .run-activity-bar {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: var(--radius);
+      background: var(--color-surface);
+      border: 1px solid var(--color-outline-variant);
+      font-size: 12px;
+      min-width: 0;
+    }
+    .activity-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex: 0 0 auto;
+      background: var(--color-text-secondary);
+    }
+    .activity-dot.running {
+      background: var(--color-primary);
+      animation: pulse-dot 1.4s ease-in-out infinite;
+    }
+    .activity-dot.done { background: var(--color-success); }
+    .activity-dot.error { background: var(--color-error); }
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.82); }
+    }
+    .activity-label {
+      color: var(--color-text-secondary);
+      font-weight: 600;
+      flex: 0 0 auto;
+    }
+    .run-activity-text {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: var(--font-code);
+      color: var(--color-text);
+    }
+    .run-drawer {
+      margin-top: 8px;
+      border-top: 1px solid var(--color-outline-variant);
+      padding-top: 8px;
+    }
+    .log-mode-tabs {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .log-mode-tab.active {
+      background: var(--color-primary);
+      color: #ffffff;
+      border-color: var(--color-primary);
+    }
+    .step-list {
+      display: grid;
+      gap: 6px;
+    }
+    .step-item {
+      border: 1px solid var(--color-outline-variant);
+      border-radius: var(--radius);
+      background: var(--color-surface);
+      padding: 6px 10px;
+    }
+    .step-item.error {
+      border-color: var(--color-error-border);
+      background: var(--color-error-bg);
+    }
+    .step-summary {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      cursor: pointer;
+      list-style: none;
+      font-size: 12px;
+      color: var(--color-text);
+    }
+    .step-summary-title {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: var(--font-code);
+      font-weight: 500;
+    }
+    .step-body {
+      margin: 6px 0 0 0;
+      padding: 8px 10px;
+      background: #141414;
+      color: #f0f0f0;
+      border-radius: var(--radius);
+      font-family: var(--font-code);
+      font-size: 12px;
+      line-height: 17px;
+      max-height: 220px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
 
     details > summary {
       cursor: pointer;
@@ -672,7 +783,59 @@
       let searchQuery = '';
       let sseSource = null;
       let pendingScore = 0;
-      const liveLogs = new Map();
+      const runStreams = new Map();
+      const expandedRuns = new Set();
+      const expandedSteps = new Set();
+      const runViewModes = new Map();
+
+      const utf8Encoder = new TextEncoder();
+      const utf8Decoder = new TextDecoder();
+      function utf8ByteLen(str) {
+        return str ? utf8Encoder.encode(str).length : 0;
+      }
+      function sliceUtf8Tail(str, skipBytes) {
+        if (!str || skipBytes <= 0) return str || '';
+        const bytes = utf8Encoder.encode(str);
+        if (skipBytes >= bytes.length) return '';
+        return utf8Decoder.decode(bytes.subarray(skipBytes));
+      }
+
+      function getOrCreateRunStream(key) {
+        let s = runStreams.get(key);
+        if (!s) {
+          s = {
+            format: 'plain',
+            currentActivity: '',
+            stepCount: 0,
+            stepsById: new Map(),
+            stepOrder: [],
+            rawText: '',
+            rawStartBytes: 0,
+            rawBytes: 0,
+            hasRawData: false,
+            hydrated: false,
+            hydrating: false
+          };
+          runStreams.set(key, s);
+        }
+        return s;
+      }
+
+      function mergeStepsIntoStream(stream, steps) {
+        if (!Array.isArray(steps) || steps.length === 0) return;
+        for (const st of steps) {
+          if (!st || !st.id) continue;
+          if (!stream.stepsById.has(st.id)) {
+            stream.stepOrder.push(st.id);
+          }
+          stream.stepsById.set(st.id, st);
+        }
+        if (stream.stepOrder.length > 200) {
+          const drop = stream.stepOrder.length - 200;
+          const evicted = stream.stepOrder.splice(0, drop);
+          for (const id of evicted) stream.stepsById.delete(id);
+        }
+      }
 
       const announcer = document.createElement('div');
       announcer.setAttribute('aria-live', 'polite');
@@ -967,6 +1130,10 @@
           const card = document.createElement('div');
           const statusUpper = String(r.status || '').toUpperCase();
           card.className = 'run-card' + (statusUpper === 'FAILED' ? ' failed' : statusUpper === 'RUNNING' ? ' running' : '');
+          card.dataset.runKey = key;
+          card.dataset.runStatus = statusUpper;
+          card.dataset.psNum = String(r.ps_num);
+          card.dataset.actor = r.actor;
 
           const vote = votes.find((v) => v.ps_num === r.ps_num && v.actor === r.actor);
           const threadCount = threads.filter((t) => t.ps_num === r.ps_num && t.author === r.actor).length;
@@ -984,56 +1151,319 @@
                   <pre class="log-pre">Loading...</pre>
                 </details>
               </div>`;
-          } else {
-            const scoreBadge = vote ? `<span class="${scoreTagClass(vote.score)}">${vote.score > 0 ? '+' + vote.score : vote.score}</span>` : '';
-            const statusTag = statusUpper === 'FAILED'
-              ? '<span class="tag tag-error">FAILED</span>'
-              : statusUpper === 'RUNNING'
-                ? '<span class="tag tag-info">RUNNING</span>'
-                : `<span class="tag tag-success">${escapeHTML(statusUpper)}</span>`;
-
-            card.innerHTML = `
-              <div class="run-head">
-                <div class="run-meta">
-                  <strong class="mono">${escapeHTML(r.actor)}</strong>
-                  <span class="mono">PS${r.ps_num}</span>
-                  ${statusTag}
-                  ${scoreBadge}
-                  <span class="tag">${durSec}</span>
-                  ${r.driver !== 'verified' ? `<span class="tag">${threadCount} threads</span>` : ''}
-                </div>
-              </div>`;
-
-            if (statusUpper === 'RUNNING') {
-              const pre = document.createElement('pre');
-              pre.className = 'log-pre';
-              pre.dataset.liveKey = key;
-              pre.textContent = liveLogs.get(key) || 'Waiting for output...';
-              card.appendChild(pre);
-            } else if (statusUpper === 'FAILED') {
-              const pre = document.createElement('pre');
-              pre.className = 'log-pre';
-              pre.textContent = 'Loading failed output...';
-              card.appendChild(pre);
-              loadRawLog(r.ps_num, r.actor, pre, true);
-            } else {
-              const det = document.createElement('details');
-              det.dataset.ps = String(r.ps_num);
-              det.dataset.actor = r.actor;
-              det.style.marginTop = '6px';
-              det.innerHTML = '<summary>Raw Log</summary><pre class="log-pre">Loading...</pre>';
-              card.appendChild(det);
-            }
+            card.querySelectorAll('details').forEach((det) => {
+              det.addEventListener('toggle', () => {
+                if (det.open) {
+                  loadRawLog(det.dataset.ps, det.dataset.actor, det.querySelector('pre'), false);
+                }
+              });
+            });
+            container.appendChild(card);
+            continue;
           }
 
-          card.querySelectorAll('details').forEach((det) => {
-            det.addEventListener('toggle', () => {
-              if (det.open) {
-                loadRawLog(det.dataset.ps, det.dataset.actor, det.querySelector('pre'), false);
+          const stream = getOrCreateRunStream(key);
+
+          const isExpanded = expandedRuns.has(key);
+          const scoreBadge = vote ? `<span class="${scoreTagClass(vote.score)}">${vote.score > 0 ? '+' + vote.score : vote.score}</span>` : '';
+          const statusTag = statusUpper === 'FAILED'
+            ? '<span class="tag tag-error">FAILED</span>'
+            : statusUpper === 'RUNNING'
+              ? '<span class="tag tag-info">RUNNING</span>'
+              : `<span class="tag tag-success">${escapeHTML(statusUpper)}</span>`;
+
+          card.innerHTML = `
+            <div class="run-head">
+              <div class="run-meta">
+                <strong class="mono">${escapeHTML(r.actor)}</strong>
+                <span class="mono">PS${r.ps_num}</span>
+                ${statusTag}
+                ${scoreBadge}
+                <span class="tag">${durSec}</span>
+                ${r.driver !== 'verified' ? `<span class="tag">${threadCount} threads</span>` : ''}
+              </div>
+              <button type="button" class="btn btn-sm run-toggle-btn" aria-expanded="${isExpanded ? 'true' : 'false'}">${isExpanded ? 'Collapse' : 'Expand'}</button>
+            </div>`;
+
+          const dotClass = statusUpper === 'RUNNING' ? 'running' : (statusUpper === 'FAILED' ? 'error' : 'done');
+          const actLabel = statusUpper === 'RUNNING' ? 'Current running:' : 'Last activity:';
+          const defaultActText = statusUpper === 'RUNNING'
+            ? 'Waiting for output...'
+            : (statusUpper === 'FAILED' ? 'Run failed (expand to inspect log)' : 'Completed');
+          const actText = stream.currentActivity || defaultActText;
+          const totalSteps = Math.max(stream.stepCount || 0, stream.stepOrder.length);
+
+          const bar = document.createElement('div');
+          bar.className = 'run-activity-bar';
+          bar.innerHTML = `
+            <span class="activity-dot ${dotClass}"></span>
+            <span class="activity-label">${actLabel}</span>
+            <span class="run-activity-text"></span>
+            <span class="tag step-count-tag">${totalSteps > 0 ? `${totalSteps} steps` : 'log'}</span>`;
+          bar.querySelector('.run-activity-text').textContent = actText;
+          card.appendChild(bar);
+
+          const drawer = document.createElement('div');
+          drawer.className = 'run-drawer';
+          drawer.hidden = !isExpanded;
+          card.appendChild(drawer);
+
+          const toggleBtn = card.querySelector('.run-toggle-btn');
+          toggleBtn.addEventListener('click', () => {
+            if (expandedRuns.has(key)) {
+              expandedRuns.delete(key);
+              drawer.hidden = true;
+              toggleBtn.textContent = 'Expand';
+              toggleBtn.setAttribute('aria-expanded', 'false');
+            } else {
+              expandedRuns.add(key);
+              drawer.hidden = false;
+              toggleBtn.textContent = 'Collapse';
+              toggleBtn.setAttribute('aria-expanded', 'true');
+              renderRunDrawer(card, key, r.ps_num, r.actor);
+              if (!stream.hydrated) {
+                hydrateRunStream(r.ps_num, r.actor, key);
               }
-            });
+            }
           });
+
+          if (isExpanded) {
+            renderRunDrawer(card, key, r.ps_num, r.actor);
+            if (!stream.hydrated) {
+              hydrateRunStream(r.ps_num, r.actor, key);
+            }
+          } else if (statusUpper === 'RUNNING' && !stream.hydrated) {
+            hydrateRunStream(r.ps_num, r.actor, key);
+          }
+
           container.appendChild(card);
+        }
+      }
+
+      function stepStatusBadgeClass(stStatus) {
+        if (stStatus === 'error') return 'tag tag-error';
+        if (stStatus === 'running') return 'tag tag-info';
+        return 'tag tag-success';
+      }
+
+      function createStepDetailsElement(key, st) {
+        const det = document.createElement('details');
+        det.className = 'step-item' + (st.status === 'error' ? ' error' : '');
+        det.dataset.stepId = st.id;
+        const stepKey = `${key}::${st.id}`;
+        det.open = expandedSteps.has(stepKey);
+
+        const sum = document.createElement('summary');
+        sum.className = 'step-summary';
+
+        const statusTag = document.createElement('span');
+        statusTag.className = stepStatusBadgeClass(st.status);
+        statusTag.textContent = String(st.status || 'done').toUpperCase();
+
+        const kindTag = document.createElement('span');
+        kindTag.className = 'tag';
+        kindTag.textContent = st.kind || 'step';
+
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'step-summary-title';
+        titleSpan.textContent = st.title || st.id;
+
+        sum.appendChild(statusTag);
+        sum.appendChild(kindTag);
+        sum.appendChild(titleSpan);
+
+        if (st.duration_ms > 0) {
+          const durTag = document.createElement('span');
+          durTag.className = 'tag';
+          durTag.textContent = (st.duration_ms / 1000).toFixed(2) + 's';
+          sum.appendChild(durTag);
+        }
+
+        det.appendChild(sum);
+        const body = document.createElement('pre');
+        body.className = 'step-body';
+        body.textContent = st.content || st.summary || '(no detail)';
+        det.appendChild(body);
+
+        det.addEventListener('toggle', () => {
+          if (det.open) {
+            expandedSteps.add(stepKey);
+          } else {
+            expandedSteps.delete(stepKey);
+          }
+        });
+        return det;
+      }
+
+      function renderRunDrawer(card, key, psNum, actor) {
+        const drawer = card.querySelector('.run-drawer');
+        if (!drawer) return;
+        const stream = getOrCreateRunStream(key);
+        const mode = runViewModes.get(key) || (stream.stepOrder.length > 0 ? 'steps' : 'raw');
+
+        drawer.innerHTML = `
+          <div class="log-mode-tabs">
+            <button type="button" class="btn btn-sm log-mode-tab ${mode === 'steps' ? 'active' : ''}" data-mode="steps">Steps</button>
+            <button type="button" class="btn btn-sm log-mode-tab ${mode === 'raw' ? 'active' : ''}" data-mode="raw">Raw Log</button>
+          </div>
+          <div class="run-drawer-body"></div>`;
+
+        drawer.querySelectorAll('.log-mode-tab').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            runViewModes.set(key, btn.dataset.mode);
+            renderRunDrawer(card, key, psNum, actor);
+          });
+        });
+
+        const bodyEl = drawer.querySelector('.run-drawer-body');
+        if (mode === 'raw') {
+          const pre = document.createElement('pre');
+          pre.className = 'log-pre';
+          pre.dataset.liveKey = key;
+          pre.textContent = stream.rawText || (stream.hydrated ? '(empty log)' : 'Loading log...');
+          bodyEl.appendChild(pre);
+          pre.scrollTop = pre.scrollHeight;
+          return;
+        }
+
+        if (stream.stepOrder.length === 0) {
+          const empty = document.createElement('div');
+          empty.style.fontSize = '12px';
+          empty.style.color = 'var(--color-text-secondary)';
+          empty.textContent = stream.hydrated
+            ? 'No structured steps detected; switch to Raw Log.'
+            : 'Loading steps...';
+          bodyEl.appendChild(empty);
+          return;
+        }
+
+        const list = document.createElement('div');
+        list.className = 'step-list';
+        for (const id of stream.stepOrder) {
+          const st = stream.stepsById.get(id);
+          if (st) list.appendChild(createStepDetailsElement(key, st));
+        }
+        bodyEl.appendChild(list);
+      }
+
+      function updateRunCardFromStream(key, updatedSteps) {
+        const card = document.querySelector(`.run-card[data-run-key="${CSS.escape(key)}"]`);
+        if (!card) return;
+        const stream = getOrCreateRunStream(key);
+        const statusUpper = card.dataset.runStatus || '';
+
+        const actEl = card.querySelector('.run-activity-text');
+        if (actEl) {
+          const fallback = statusUpper === 'RUNNING' ? 'Waiting for output...' : 'Completed';
+          actEl.textContent = stream.currentActivity || fallback;
+        }
+        const countEl = card.querySelector('.step-count-tag');
+        const totalSteps = Math.max(stream.stepCount || 0, stream.stepOrder.length);
+        if (countEl) {
+          countEl.textContent = totalSteps > 0 ? `${totalSteps} steps` : 'log';
+        }
+
+        if (!expandedRuns.has(key)) return;
+        const mode = runViewModes.get(key) || (stream.stepOrder.length > 0 ? 'steps' : 'raw');
+        if (mode === 'raw') {
+          const pre = card.querySelector(`pre[data-live-key="${CSS.escape(key)}"]`);
+          if (pre) {
+            pre.textContent = stream.rawText || '(empty log)';
+            pre.scrollTop = pre.scrollHeight;
+          }
+          return;
+        }
+
+        const bodyEl = card.querySelector('.run-drawer-body');
+        if (!bodyEl) return;
+        let list = bodyEl.querySelector('.step-list');
+        if (!list && stream.stepOrder.length > 0) {
+          renderRunDrawer(card, key, card.dataset.psNum, card.dataset.actor);
+          return;
+        }
+        if (!list || !Array.isArray(updatedSteps)) return;
+
+        for (const st of updatedSteps) {
+          if (!st || !st.id) continue;
+          const existing = list.querySelector(`.step-item[data-step-id="${CSS.escape(st.id)}"]`);
+          const nextEl = createStepDetailsElement(key, st);
+          if (existing) {
+            existing.replaceWith(nextEl);
+          } else {
+            list.appendChild(nextEl);
+          }
+        }
+      }
+
+      async function hydrateRunStream(psNum, actor, key) {
+        const stream = getOrCreateRunStream(key);
+        if (stream.hydrating) return;
+        stream.hydrating = true;
+        try {
+          const data = await fetchJSON(`${apiBase()}/logs/${psNum}/${encodeURIComponent(actor)}`);
+          stream.hydrated = true;
+          const logText = data.log || '';
+          const snapBytes = typeof data.size === 'number' ? data.size : utf8ByteLen(logText);
+          const snapshotIsFresher = !stream.hasRawData || snapBytes >= stream.rawBytes;
+          if (snapshotIsFresher) {
+            stream.rawText = logText;
+            stream.rawStartBytes = 0;
+            stream.rawBytes = snapBytes;
+            stream.hasRawData = snapBytes > 0;
+          } else if (stream.rawStartBytes > 0) {
+            if (snapBytes >= stream.rawStartBytes) {
+              stream.rawText = logText + sliceUtf8Tail(stream.rawText, snapBytes - stream.rawStartBytes);
+            } else {
+              stream.rawText = logText + stream.rawText;
+            }
+            stream.rawStartBytes = 0;
+          }
+          if (data.format && (snapshotIsFresher || stream.format === 'plain')) {
+            stream.format = data.format;
+          }
+          if (data.current_activity && (snapshotIsFresher || !stream.currentActivity)) {
+            stream.currentActivity = data.current_activity;
+          }
+          if (typeof data.step_count === 'number') {
+            stream.stepCount = Math.max(stream.stepCount, data.step_count);
+          }
+          if (Array.isArray(data.steps) && data.steps.length > 0) {
+            if (snapshotIsFresher) {
+              stream.stepsById.clear();
+              stream.stepOrder = [];
+              for (const st of data.steps) {
+                if (!st || !st.id) continue;
+                stream.stepOrder.push(st.id);
+                stream.stepsById.set(st.id, st);
+              }
+            } else {
+              const missingIds = [];
+              for (const st of data.steps) {
+                if (!st || !st.id) continue;
+                if (!stream.stepsById.has(st.id)) {
+                  missingIds.push(st.id);
+                  stream.stepsById.set(st.id, st);
+                }
+              }
+              if (missingIds.length > 0) {
+                stream.stepOrder = missingIds.concat(stream.stepOrder);
+              }
+            }
+          }
+          const card = document.querySelector(`.run-card[data-run-key="${CSS.escape(key)}"]`);
+          if (card) {
+            if (expandedRuns.has(key)) {
+              renderRunDrawer(card, key, psNum, actor);
+            }
+            updateRunCardFromStream(key, null);
+          }
+        } catch (err) {
+          if (!stream.currentActivity) {
+            stream.currentActivity = 'Failed to load log: ' + err.message;
+          }
+          updateRunCardFromStream(key, null);
+        } finally {
+          stream.hydrating = false;
         }
       }
 
@@ -1383,13 +1813,51 @@
           const ev = ge.event || {};
           if (ge.repo_id !== activeRepoID || ev.change_id !== activeChangeID) return;
           const key = `${ge.repo_id}:${ev.change_id}:${ev.patchset}:${ev.actor}`;
-          const next = (liveLogs.get(key) || '') + (ev.data?.text || '');
-          liveLogs.set(key, next);
-          const pre = document.querySelector(`pre[data-live-key="${CSS.escape(key)}"]`);
-          if (pre) {
-            pre.textContent = next;
-            pre.scrollTop = pre.scrollHeight;
+          const data = ev.data || {};
+          const textChunk = data.text || '';
+
+          const stream = getOrCreateRunStream(key);
+          const hasOffsets = typeof data.offset === 'number' && typeof data.size === 'number';
+          if (hasOffsets) {
+            if (stream.hasRawData && data.size < stream.rawBytes) return;
+            if (textChunk) {
+              if (!stream.hasRawData) {
+                stream.rawStartBytes = data.offset;
+                stream.rawBytes = data.size;
+                stream.rawText = textChunk;
+                stream.hasRawData = data.size > data.offset;
+              } else if (data.size > stream.rawBytes) {
+                if (data.offset < stream.rawBytes) {
+                  stream.rawText += sliceUtf8Tail(textChunk, stream.rawBytes - data.offset);
+                } else {
+                  stream.rawText += textChunk;
+                }
+                stream.rawBytes = data.size;
+              }
+            } else if (data.size > stream.rawBytes) {
+              stream.rawBytes = data.size;
+            }
+          } else if (textChunk) {
+            stream.rawText += textChunk;
+            stream.rawBytes += utf8ByteLen(textChunk);
+            stream.hasRawData = true;
           }
+          if (data.format) stream.format = data.format;
+          if (data.current_activity) {
+            stream.currentActivity = data.current_activity;
+          } else if (stream.format !== 'jsonl' && textChunk) {
+            const lines = textChunk.split('\n').map((s) => s.trim()).filter(Boolean);
+            if (lines.length > 0) {
+              stream.currentActivity = lines[lines.length - 1].slice(0, 160);
+            }
+          }
+          if (typeof data.step_count === 'number') {
+            stream.stepCount = Math.max(stream.stepCount, data.step_count);
+          }
+          if (Array.isArray(data.updated_steps) && data.updated_steps.length > 0) {
+            mergeStepsIntoStream(stream, data.updated_steps);
+          }
+          updateRunCardFromStream(key, data.updated_steps);
         });
         for (const evType of ['state', 'vote', 'thread', 'patchset', 'run_status']) {
           sseSource.addEventListener(evType, (e) => {
@@ -1397,8 +1865,14 @@
             const ev = ge.event || {};
             if (evType === 'run_status') {
               const st = String(ev.data?.status || '').toUpperCase();
-              if (st === 'DONE' || st === 'FAILED' || st === 'SKIPPED') {
-                liveLogs.delete(`${ge.repo_id}:${ev.change_id}:${ev.patchset}:${ev.actor}`);
+              if (st === 'QUEUED' || st === 'RUNNING') {
+                const k = `${ge.repo_id}:${ev.change_id}:${ev.patchset}:${ev.actor}`;
+                runStreams.delete(k);
+                runViewModes.delete(k);
+                const stepPrefix = `${k}::`;
+                for (const sk of [...expandedSteps]) {
+                  if (sk.startsWith(stepPrefix)) expandedSteps.delete(sk);
+                }
               }
             }
             if (evType === 'state' && ev.data?.state === 'NEEDS_HUMAN') {
@@ -1419,7 +1893,10 @@
         document.getElementById('status-banner').classList.remove('show');
         ++detailRequestSeq;
         ++diffRequestSeq;
-        liveLogs.clear();
+        runStreams.clear();
+        expandedRuns.clear();
+        expandedSteps.clear();
+        runViewModes.clear();
         const route = parseHashRoute();
         if (route) {
           activeRepoID = route.repoID;

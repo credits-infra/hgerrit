@@ -554,7 +554,7 @@ func TestDaemonServerOnDemandDiffMCPMountAndAssetChecks(t *testing.T) {
 		t.Fatalf("expected 200 for exact same-origin %q on /api/changes, got %d", baseURL, okOriginResp.StatusCode)
 	}
 
-	// 4. Embedded UI checks: hides subagent runs, uses stats_only + per-file diff, 2:1 grid, detail/diff seq, liveLogs pruning.
+	// 4. Embedded UI checks: hides subagent runs, uses stats_only + per-file diff, 2:1 grid, detail/diff seq, runStreams pruning.
 	rootResp, err := http.Get(baseURL + "/")
 	if err != nil {
 		t.Fatal(err)
@@ -562,9 +562,129 @@ func TestDaemonServerOnDemandDiffMCPMountAndAssetChecks(t *testing.T) {
 	htmlBytes, _ := io.ReadAll(rootResp.Body)
 	rootResp.Body.Close()
 	html := string(htmlBytes)
-	for _, want := range []string{`r.driver !== 'subagent'`, `stats_only=1`, `toggle-file-diff-btn`, `overflow-x: auto`, `min-width: 0`, `lastHeaderChangeKey`, `minmax(0, 2fr) minmax(0, 1fr)`, `votes-table`, `detailRequestSeq`, `diffRequestSeq`, `liveLogs.clear()`} {
+	for _, want := range []string{`r.driver !== 'subagent'`, `stats_only=1`, `toggle-file-diff-btn`, `overflow-x: auto`, `min-width: 0`, `lastHeaderChangeKey`, `minmax(0, 2fr) minmax(0, 1fr)`, `votes-table`, `detailRequestSeq`, `diffRequestSeq`, `runStreams.clear()`} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("embedded index.html missing expected UI behavior %q", want)
 		}
+	}
+}
+
+func TestServeChangeLogReturnsParsedJSONLStepsAndEmbeddedUIHasActivityBar(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	initTestRepoDir(t, repo)
+	pool := daemon.NewPool(filepath.Join(t.TempDir(), "repos.json"), time.Minute)
+	defer pool.Close()
+
+	ctx := context.Background()
+	re, err := pool.GetOrLoad(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := re.Engine.CreateChange(ctx, "orch", "Streaming log UI test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	logPath := runner.LogPath(re.GitCommonDir, ch.ID, 1, "pi-test")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	jsonlPayload := strings.Join([]string{
+		`{"type":"agent_start"}`,
+		`{"type":"tool_execution_start","toolCallId":"tc-1","toolName":"read","args":{"path":"internal/runner/runner.go"}}`,
+		`{"type":"tool_execution_end","toolCallId":"tc-1","toolName":"read","isError":false,"durationMs":85,"result":"package runner"}`,
+		`{"type":"agent_end"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(logPath, []byte(jsonlPayload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := NewDaemonServer(pool, DaemonOptions{
+		ListenAddr: "127.0.0.1:0",
+		TokenPath:  filepath.Join(t.TempDir(), "ui.token"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	baseURL, err := srv.Start(srvCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := http.Get(baseURL + "/api/repos/" + re.RepoID + "/changes/" + ch.ID + "/logs/1/pi-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", resp.StatusCode)
+	}
+
+	var logResp struct {
+		Log             string              `json:"log"`
+		Size            int                 `json:"size"`
+		Exists          bool                `json:"exists"`
+		Format          string              `json:"format"`
+		CurrentActivity string              `json:"current_activity"`
+		StepCount       int                 `json:"step_count"`
+		Steps           []runner.StreamStep `json:"steps"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&logResp); err != nil {
+		t.Fatal(err)
+	}
+	if !logResp.Exists || logResp.Log != jsonlPayload || logResp.Size != len(jsonlPayload) {
+		t.Fatalf("expected raw log preserved with matching byte size, got exists=%v size=%d want=%d log=%q", logResp.Exists, logResp.Size, len(jsonlPayload), logResp.Log)
+	}
+	if logResp.Format != runner.LogFormatJSONL || logResp.CurrentActivity != "Completed" || logResp.StepCount != 1 || len(logResp.Steps) != 1 {
+		t.Fatalf("unexpected parsed log response: %+v", logResp)
+	}
+	if logResp.Steps[0].Title != "Tool: read internal/runner/runner.go" || logResp.Steps[0].DurationMs != 85 {
+		t.Fatalf("unexpected parsed step: %+v", logResp.Steps[0])
+	}
+
+	rootResp, err := http.Get(baseURL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	htmlBytes, _ := io.ReadAll(rootResp.Body)
+	rootResp.Body.Close()
+	html := string(htmlBytes)
+	for _, want := range []string{"Current running:", "run-toggle-btn", "run-activity-bar", "step-item", "updated_steps", "snapshotIsFresher", "rawStartBytes", "sliceUtf8Tail"} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("embedded index.html missing expected streaming UI marker %q", want)
+		}
+	}
+
+	// In-progress JSONL log ending mid-JSON line must not produce a phantom raw step.
+	liveLogPath := runner.LogPath(re.GitCommonDir, ch.ID, 1, "pi-live")
+	livePayload := strings.Join([]string{
+		`{"type":"agent_start"}`,
+		`{"type":"tool_execution_start","toolCallId":"tc-live","toolName":"grep","args":{"pattern":"ServeHTTP"}}`,
+		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta"`,
+	}, "\n")
+	if err := os.WriteFile(liveLogPath, []byte(livePayload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	liveResp, err := http.Get(baseURL + "/api/repos/" + re.RepoID + "/changes/" + ch.ID + "/logs/1/pi-live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer liveResp.Body.Close()
+	var liveParsed struct {
+		Format          string              `json:"format"`
+		CurrentActivity string              `json:"current_activity"`
+		StepCount       int                 `json:"step_count"`
+		Steps           []runner.StreamStep `json:"steps"`
+	}
+	if err := json.NewDecoder(liveResp.Body).Decode(&liveParsed); err != nil {
+		t.Fatal(err)
+	}
+	if liveParsed.Format != runner.LogFormatJSONL || liveParsed.StepCount != 1 || len(liveParsed.Steps) != 1 || liveParsed.Steps[0].Kind != runner.StepKindTool {
+		t.Fatalf("expected no phantom raw step for in-progress partial JSON line, got %+v", liveParsed)
+	}
+	if liveParsed.CurrentActivity != "Tool: grep ServeHTTP" {
+		t.Fatalf("expected CurrentActivity='Tool: grep ServeHTTP', got %q", liveParsed.CurrentActivity)
 	}
 }

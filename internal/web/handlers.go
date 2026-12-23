@@ -146,13 +146,35 @@ func serveChangeLog(w http.ResponseWriter, gitCommonDir, changeID string, psNum 
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			writeJSON(w, http.StatusOK, map[string]any{"log": "", "exists": false})
+			writeJSON(w, http.StatusOK, map[string]any{
+				"log":              "",
+				"size":             0,
+				"exists":           false,
+				"format":           runner.LogFormatPlain,
+				"current_activity": "",
+				"step_count":       0,
+				"steps":            []runner.StreamStep{},
+			})
 			return
 		}
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"log": string(data), "exists": true})
+	raw := string(data)
+	parsed := runner.ParseLog(raw)
+	steps := parsed.Steps
+	if steps == nil {
+		steps = []runner.StreamStep{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"log":              raw,
+		"size":             len(data),
+		"exists":           true,
+		"format":           parsed.Format,
+		"current_activity": parsed.CurrentActivity,
+		"step_count":       len(steps),
+		"steps":            steps,
+	})
 }
 
 func streamSSE[T any](w http.ResponseWriter, r *http.Request, subscribe func() (<-chan T, func()), eventType func(T) string) {
