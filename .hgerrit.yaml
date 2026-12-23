@@ -28,7 +28,7 @@ reviewers:
       - "--mode"
       - "json"
       - "--thinking"
-      - "max"
+      - "xhigh"
       - >-
         Review change {{.ChangeID}} patchset {{.Patchset}} as reviewer {{.Actor}}.
         Working directory is {{.Worktree}}.
