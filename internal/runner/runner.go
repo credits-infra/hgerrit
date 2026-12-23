@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const defaultBatchWindow = 100 * time.Millisecond
@@ -299,6 +300,74 @@ func (bw *batchWriter) Write(p []byte) (int, error) {
 	return bw.buf.Write(p)
 }
 
+// SanitizeUTF8 coerces invalid UTF-8 bytes into U+FFFD one invalid byte at a
+// time, matching encoding/json string marshaling semantics.
+func SanitizeUTF8(b []byte) string {
+	if utf8.Valid(b) {
+		return string(b)
+	}
+	var out strings.Builder
+	out.Grow(len(b))
+	for i := 0; i < len(b); {
+		r, size := utf8.DecodeRune(b[i:])
+		if r == utf8.RuneError && size == 1 {
+			out.WriteString("\uFFFD")
+		} else {
+			out.Write(b[i : i+size])
+		}
+		i += size
+	}
+	return out.String()
+}
+
+func isValidUTF8Prefix(p []byte) bool {
+	if len(p) == 0 || len(p) > 3 {
+		return false
+	}
+	var want int
+	switch b0 := p[0]; {
+	case b0 >= 0xC2 && b0 <= 0xDF:
+		want = 2
+	case b0 >= 0xE0 && b0 <= 0xEF:
+		want = 3
+	case b0 >= 0xF0 && b0 <= 0xF4:
+		want = 4
+	default:
+		return false
+	}
+	if len(p) >= want {
+		return false
+	}
+	var tmp [4]byte
+	copy(tmp[:], p)
+	for i := len(p); i < want; i++ {
+		tmp[i] = 0x80
+	}
+	if len(p) == 1 && p[0] == 0xE0 {
+		tmp[1] = 0xA0
+	} else if len(p) == 1 && p[0] == 0xF0 {
+		tmp[1] = 0x90
+	}
+	return utf8.Valid(tmp[:want])
+}
+
+func trailingIncompleteUTF8(b []byte) int {
+	for n := 1; n <= 3 && n <= len(b); n++ {
+		tail := b[len(b)-n:]
+		if tail[0]&0xC0 == 0x80 {
+			continue
+		}
+		if utf8.FullRune(tail) {
+			return 0
+		}
+		if isValidUTF8Prefix(tail) {
+			return n
+		}
+		return 0
+	}
+	return 0
+}
+
 func (bw *batchWriter) loop() {
 	defer close(bw.doneCh)
 	ticker := time.NewTicker(bw.window)
@@ -306,18 +375,31 @@ func (bw *batchWriter) loop() {
 	for {
 		select {
 		case <-ticker.C:
-			bw.flush()
+			bw.flush(false)
 		case <-bw.stopCh:
-			bw.flush()
+			bw.flush(true)
 			return
 		}
 	}
 }
 
-func (bw *batchWriter) flush() {
+func (bw *batchWriter) flush(final bool) {
 	bw.mu.Lock()
-	chunk := bw.buf.String()
-	bw.buf.Reset()
+	raw := bw.buf.Bytes()
+	hold := 0
+	if !final {
+		hold = trailingIncompleteUTF8(raw)
+	}
+	emitLen := len(raw) - hold
+	chunk := SanitizeUTF8(raw[:emitLen])
+	if hold > 0 {
+		var tail [3]byte
+		copy(tail[:hold], raw[emitLen:])
+		bw.buf.Reset()
+		bw.buf.Write(tail[:hold])
+	} else {
+		bw.buf.Reset()
+	}
 	format, activity, stepCount, updated := bw.parser.DrainUpdates()
 	metaChanged := format != bw.lastFormat || activity != bw.lastActivity || stepCount != bw.lastStepCount
 	if !metaChanged && len(chunk) == 0 && len(updated) == 0 {

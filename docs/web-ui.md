@@ -33,7 +33,7 @@ The `hgerrit` daemon embeds a loopback-only multi-repository Web UI for browsing
 | `/api/events` | `GET` | Global SSE stream emitting `GlobalEvent` frames (`repo_id`, `repo_name`, and `event`) |
 | `/api/repos/{repo_id}/changes/{id}` | `GET` | Returns full change details, repository metadata, and live watch flags |
 | `/api/repos/{repo_id}/changes/{id}/diff` | `GET` | Accepts `from` and `to`; `stats_only=1` returns file stats only, and `file=<path>` loads a single file diff on demand |
-| `/api/repos/{repo_id}/changes/{id}/logs/{ps}/{actor}` | `GET` | Returns execution logs (`log`, `exists`) plus parsed JSONL metadata (`format`, `current_activity`, `step_count`, `steps`) |
+| `/api/repos/{repo_id}/changes/{id}/logs/{ps}/{actor}` | `GET` | Returns execution logs (`log`, sanitized UTF-8 byte `size`, `exists`) plus parsed JSONL metadata (`format`, `current_activity`, `step_count`, `steps`); SSE `LogChunk` `offset`/`size` use the same sanitized UTF-8 byte count |
 | `/api/repos/{repo_id}/changes/{id}/override` | `POST` | Authenticates the caller and runs `Human-Override` (`+1` or `-1`) |
 | `/api/repos/{repo_id}/changes/{id}/reviewer-skip` | `POST` | Authenticates the caller and skips a reviewer actor, re-evaluating quorum |
 

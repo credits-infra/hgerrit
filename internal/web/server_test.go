@@ -855,6 +855,17 @@ func TestStreamStateMachineAndRerunLogTruncationBehavior(t *testing.T) {
 		t.Fatalf("expected longer rerun snapshot to replace old content cleanly, got %+v", snap3)
 	}
 
+	// Raw invalid UTF-8 bytes must yield a size matching the JSON-sanitized UTF-8 byte length (9, not 5).
+	invalidBytes := []byte{0xff, 0xfe, 'o', 'k', '\n'}
+	if err := os.WriteFile(logPath, invalidBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapInvalid := fetchLog()
+	wantInvalid := "\ufffd\ufffdok\n"
+	if snapInvalid.Log != wantInvalid || snapInvalid.Size != len(wantInvalid) {
+		t.Fatalf("expected sanitized log=%q size=%d, got log=%q size=%d", wantInvalid, len(wantInvalid), snapInvalid.Log, snapInvalid.Size)
+	}
+
 	rootResp, err := http.Get(baseURL + "/")
 	if err != nil {
 		t.Fatal(err)

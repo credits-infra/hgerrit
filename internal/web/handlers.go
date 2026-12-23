@@ -160,7 +160,7 @@ func serveChangeLog(w http.ResponseWriter, gitCommonDir, changeID string, psNum 
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	raw := string(data)
+	raw := runner.SanitizeUTF8(data)
 	parsed := runner.ParseLog(raw)
 	steps := parsed.Steps
 	if steps == nil {
@@ -168,7 +168,7 @@ func serveChangeLog(w http.ResponseWriter, gitCommonDir, changeID string, psNum 
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"log":              raw,
-		"size":             len(data),
+		"size":             len(raw),
 		"exists":           true,
 		"format":           parsed.Format,
 		"current_activity": parsed.CurrentActivity,

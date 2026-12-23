@@ -33,7 +33,7 @@
 | `/api/events` | `GET` | 建立全局 SSE 长连接，使用包含 `repo_id`、`repo_name` 与 `event` 的 `GlobalEvent` 推送跨仓库动态 |
 | `/api/repos/{repo_id}/changes/{id}` | `GET` | 返回指定仓库的 Change 详情、仓库标识与实时监听状态 |
 | `/api/repos/{repo_id}/changes/{id}/diff` | `GET` | 支持 `from` 与 `to` 参数；传 `stats_only=1` 时只返回文件列表与行数统计，传 `file=<path>` 时按需返回单个文件的 Diff |
-| `/api/repos/{repo_id}/changes/{id}/logs/{ps}/{actor}` | `GET` | 读取指定 Patchset 与 Actor 的原始执行日志及结构化解析结果（`format`、`current_activity`、`step_count`、`steps`） |
+| `/api/repos/{repo_id}/changes/{id}/logs/{ps}/{actor}` | `GET` | 返回指定 Patchset 与 Actor 的执行日志（`log`、净化后的 UTF-8 字节长度 `size`、`exists`）及结构化解析结果（`format`、`current_activity`、`step_count`、`steps`）；SSE `LogChunk` 的 `offset`/`size` 同样按净化后的 UTF-8 字节计数 |
 | `/api/repos/{repo_id}/changes/{id}/override` | `POST` | 校验身份后执行 `Human-Override`（`+1` 或 `-1`） |
 | `/api/repos/{repo_id}/changes/{id}/reviewer-skip` | `POST` | 校验身份后跳过指定 Reviewer 节点并重新计算投票状态 |
 

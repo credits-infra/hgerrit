@@ -2,11 +2,13 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestRunCommandDualWriteEnvAndBatching(t *testing.T) {
@@ -365,5 +367,196 @@ done:
 	}
 	if chunks == 0 || prevSize != int64(len(rawBytes)) {
 		t.Fatalf("expected chunks=%d final size=%d to equal file size=%d", chunks, prevSize, len(rawBytes))
+	}
+}
+
+func TestSanitizeUTF8AndLogChunkOffsetsWithInvalidAndSplitUTF8(t *testing.T) {
+	if got := SanitizeUTF8([]byte("ok 中文 🚀")); got != "ok 中文 🚀" {
+		t.Fatalf("valid UTF-8 altered: %q", got)
+	}
+	invalid := []byte{0xff, 0xfe, 'a', 0x80, 'b'}
+	wantSanitized := "\uFFFD\uFFFDa\uFFFDb"
+	if got := SanitizeUTF8(invalid); got != wantSanitized {
+		t.Fatalf("SanitizeUTF8 mismatch: got %q want %q", got, wantSanitized)
+	}
+	encoded, err := json.Marshal(string(invalid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTripped string
+	if err := json.Unmarshal(encoded, &roundTripped); err != nil {
+		t.Fatal(err)
+	}
+	if roundTripped != wantSanitized {
+		t.Fatalf("SanitizeUTF8 differs from encoding/json coercion: got %q json=%q", wantSanitized, roundTripped)
+	}
+
+	broker := NewBroker()
+	ch, unsub := broker.Subscribe("chg-utf8-split")
+	defer unsub()
+
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "invalid-and-split.log")
+	script := `
+printf '\377\376hello\n'
+printf '\344\270'
+sleep 0.15
+printf '\255\n'
+`
+	res, err := RunCommand(context.Background(), broker, RunSpec{
+		ChangeID:    "chg-utf8-split",
+		PatchsetNum: 1,
+		Actor:       "pi",
+		Workdir:     dir,
+		Cmd:         []string{"sh", "-c", script},
+		LogPath:     logPath,
+		Timeout:     5 * time.Second,
+	})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("RunCommand failed: res=%+v err=%v", res, err)
+	}
+
+	var prevSize int64
+	var combined strings.Builder
+	chunks := 0
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Type != EventLog {
+				continue
+			}
+			chunk, ok := ev.Data.(LogChunk)
+			if !ok {
+				continue
+			}
+			rawJSON, err := json.Marshal(chunk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded LogChunk
+			if err := json.Unmarshal(rawJSON, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			chunks++
+			if !utf8.ValidString(decoded.Text) {
+				t.Fatalf("chunk %d text is not valid UTF-8: %q", chunks, decoded.Text)
+			}
+			if decoded.Offset != prevSize {
+				t.Fatalf("chunk %d offset mismatch: got %d want %d", chunks, decoded.Offset, prevSize)
+			}
+			if decoded.Size != decoded.Offset+int64(len(decoded.Text)) {
+				t.Fatalf("chunk %d size mismatch: got %d want %d", chunks, decoded.Size, decoded.Offset+int64(len(decoded.Text)))
+			}
+			prevSize = decoded.Size
+			combined.WriteString(decoded.Text)
+		default:
+			goto done
+		}
+	}
+done:
+	fileBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFull := SanitizeUTF8(fileBytes)
+	if chunks == 0 || combined.String() != wantFull || prevSize != int64(len(wantFull)) {
+		t.Fatalf("unexpected sanitized stream: chunks=%d size=%d wantSize=%d got=%q want=%q", chunks, prevSize, len(wantFull), combined.String(), wantFull)
+	}
+}
+
+func TestTrailingIncompleteUTF8PrefixRules(t *testing.T) {
+	cases := []struct {
+		name string
+		in   []byte
+		want int
+	}{
+		{name: "lone_0xE0", in: []byte{0xE0}, want: 1},
+		{name: "overlong_0xE0_0x80", in: []byte{0xE0, 0x80}, want: 0},
+		{name: "lone_0xF0", in: []byte{0xF0}, want: 1},
+		{name: "overlong_0xF0_0x80", in: []byte{0xF0, 0x80}, want: 0},
+		{name: "surrogate_0xED_0xA0", in: []byte{0xED, 0xA0}, want: 0},
+		{name: "above_max_0xF4_0x90", in: []byte{0xF4, 0x90}, want: 0},
+		{name: "prefix_3byte_2", in: []byte{0xE4, 0xB8}, want: 2},
+		{name: "prefix_4byte_3", in: []byte{0xF0, 0x9F, 0x98}, want: 3},
+		{name: "complete_cjk", in: []byte("中"), want: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := trailingIncompleteUTF8(tc.in); got != tc.want {
+				t.Fatalf("trailingIncompleteUTF8(%x) = %d, want %d", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunCommandSplitLoneF0AndTruncatedPrefixOrdering(t *testing.T) {
+	cases := []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{
+			name:   "split_lone_0xF0_to_U+10000",
+			script: "printf '\\360'\nsleep 0.15\nprintf '\\220\\200\\200\\n'\n",
+			want:   "\U00010000\n",
+		},
+		{
+			name:   "truncated_0xE4_0xB8_followed_by_ascii",
+			script: "printf 'head\\n\\344\\270'\nsleep 0.15\nprintf 'next\\n'\n",
+			want:   "head\n\uFFFD\uFFFDnext\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := NewBroker()
+			ch, unsub := broker.Subscribe("chg-utf8-" + tc.name)
+			defer unsub()
+
+			dir := t.TempDir()
+			logPath := filepath.Join(dir, "case.log")
+			res, err := RunCommand(context.Background(), broker, RunSpec{
+				ChangeID:    "chg-utf8-" + tc.name,
+				PatchsetNum: 1,
+				Actor:       "pi",
+				Workdir:     dir,
+				Cmd:         []string{"sh", "-c", tc.script},
+				LogPath:     logPath,
+				Timeout:     5 * time.Second,
+			})
+			if err != nil || res.ExitCode != 0 {
+				t.Fatalf("RunCommand failed: res=%+v err=%v", res, err)
+			}
+
+			var prevSize int64
+			var combined strings.Builder
+			for {
+				select {
+				case ev := <-ch:
+					if ev.Type != EventLog {
+						continue
+					}
+					chunk, ok := ev.Data.(LogChunk)
+					if !ok {
+						continue
+					}
+					if chunk.Offset != prevSize || chunk.Size != chunk.Offset+int64(len(chunk.Text)) {
+						t.Fatalf("non-contiguous chunk: prev=%d chunk=%+v", prevSize, chunk)
+					}
+					prevSize = chunk.Size
+					combined.WriteString(chunk.Text)
+				default:
+					goto done
+				}
+			}
+		done:
+			fileBytes, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantFull := SanitizeUTF8(fileBytes)
+			if combined.String() != tc.want || combined.String() != wantFull || prevSize != int64(len(wantFull)) {
+				t.Fatalf("got=%q size=%d, want=%q fileSanitized=%q", combined.String(), prevSize, tc.want, wantFull)
+			}
+		})
 	}
 }
