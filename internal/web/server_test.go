@@ -961,6 +961,80 @@ const runStreams = new Map();
   const r2 = applyLogChunkToStream(s2, { offset: 0, size: 5, text: 'xyz\uFFFD' }, 'k6');
   assert.equal(r2.episodeReset, false);
 }
+
+// 6. Continuous plain-text streaming beyond cap stays bounded on UTF-8 boundary and tracks rawVersion
+{
+  const s = getOrCreateRunStream('k7');
+  const chunk = '中'.repeat(16 * 1024); // 48 KiB UTF-8 per chunk
+  let off = 0;
+  let lastVer = s.rawVersion;
+  for (let i = 0; i < 12; i++) { // 576 KiB total
+    const len = utf8ByteLen(chunk);
+    const res = applyLogChunkToStream(s, { offset: off, size: off + len, text: chunk, format: 'plain' }, 'k7');
+    off += len;
+    assert.equal(res.rawChanged, true);
+    assert.ok(s.rawVersion > lastVer);
+    lastVer = s.rawVersion;
+  }
+  assert.equal(s.rawTruncated, true);
+  assert.ok(s.rawStartBytes > 0);
+  assert.equal(s.rawBytes, off);
+  const keptBytes = utf8ByteLen(s.rawText);
+  assert.ok(keptBytes <= RAW_LOG_TRIM_TRIGGER_BYTES, 'keptBytes=' + keptBytes);
+  assert.equal(s.rawStartBytes + keptBytes, s.rawBytes);
+  assert.equal(s.rawText.includes('\uFFFD'), false);
+  assert.ok(formatStreamRawDisplay(s).startsWith(RAW_LOG_TRUNC_NOTICE));
+  // Metadata-only event does not bump rawVersion
+  const metaRes = applyLogChunkToStream(s, { offset: off, size: off, text: '', format: 'plain', current_activity: 'still running' }, 'k7');
+  assert.equal(metaRes.rawChanged, false);
+  assert.equal(s.rawVersion, lastVer);
+}
+
+// 7. Truncated backend hydrate snapshot (log_offset + truncated) aligns window, ignores older stale snapshot, and resets on rerun
+{
+  const s = getOrCreateRunStream('k8');
+  const tail = 'tail-line\n';
+  applyHydrateSnapshotToStream(s, { log: tail, log_offset: 500000, size: 500010, truncated: true, format: 'plain' });
+  assert.equal(s.rawStartBytes, 500000);
+  assert.equal(s.rawBytes, 500010);
+  assert.equal(s.rawTruncated, true);
+  assert.equal(s.rawText, tail);
+  // Older stale snapshot must not replace or prepend onto truncated tail
+  applyHydrateSnapshotToStream(s, { log: 'old-start\n', log_offset: 0, size: 1000, truncated: false, format: 'plain' });
+  assert.equal(s.rawStartBytes, 500000);
+  assert.equal(s.rawBytes, 500010);
+  assert.equal(s.rawText, tail);
+  // Immediate rerun at offset 0 (while lastSSEBytes is still 0) must reset episode instead of getting swallowed
+  const immediateRerun = applyLogChunkToStream(s, { offset: 0, size: 4, text: 'new\n', format: 'plain' }, 'k8');
+  assert.equal(immediateRerun.episodeReset, true);
+  assert.equal(s.rawTruncated, false);
+  assert.equal(s.rawStartBytes, 0);
+  assert.equal(s.rawText, 'new\n');
+  assert.equal(s.hydrateRetries, 0);
+  // Re-hydrate truncated tail, then verify subsequent SSE chunk appends cleanly without gap hydrate
+  applyHydrateSnapshotToStream(s, { log: tail, log_offset: 500000, size: 500010, truncated: true, format: 'plain' });
+  const next = applyLogChunkToStream(s, { offset: 500010, size: 500015, text: 'next\n', format: 'plain' }, 'k8');
+  assert.equal(next.scheduleHydrate, false);
+  assert.equal(s.rawText, 'tail-line\nnext\n');
+  // Rerun after SSE resets truncation state cleanly
+  const rerun = applyLogChunkToStream(s, { offset: 0, size: 4, text: 'new\n', format: 'plain' }, 'k8');
+  assert.equal(rerun.episodeReset, true);
+  assert.equal(s.rawTruncated, false);
+  assert.equal(s.rawStartBytes, 0);
+  assert.equal(s.hydrateRetries, 0);
+}
+
+// 8. rawVersion stays strictly monotonic across stream delete/recreate (run_status race guard)
+{
+  const s1 = getOrCreateRunStream('k9');
+  applyLogChunkToStream(s1, { offset: 0, size: 4, text: 'old\n', format: 'plain' }, 'k9');
+  const prevVer = s1.rawVersion;
+  runStreams.delete('k9');
+  const s2 = getOrCreateRunStream('k9');
+  assert.ok(s2.rawVersion > prevVer);
+  applyLogChunkToStream(s2, { offset: 0, size: 4, text: 'new\n', format: 'plain' }, 'k9');
+  assert.ok(s2.rawVersion > prevVer);
+}
 `
 		cmd := exec.Command(nodePath, "-e", jsTest)
 		out, err := cmd.CombinedOutput()

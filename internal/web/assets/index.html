@@ -818,6 +818,11 @@
       const runViewModes = new Map();
 
       // BEGIN_STREAM_STATE_MACHINE
+      const RAW_LOG_MAX_BYTES = 256 * 1024;
+      const RAW_LOG_TRIM_TRIGGER_BYTES = 320 * 1024;
+      const RAW_LOG_TRUNC_NOTICE = '...[earlier output truncated — showing last 256 KB]\n';
+      const MAX_HYDRATE_RETRIES = 3;
+      let nextRawVersion = 1;
       const utf8Encoder = new TextEncoder();
       const utf8Decoder = new TextDecoder('utf-8', { ignoreBOM: true });
       function utf8ByteLen(str) {
@@ -827,7 +832,37 @@
         if (!str || skipBytes <= 0) return str || '';
         const bytes = utf8Encoder.encode(str);
         if (skipBytes >= bytes.length) return '';
-        return utf8Decoder.decode(bytes.subarray(skipBytes));
+        let start = skipBytes;
+        while (start < bytes.length && (bytes[start] & 0xC0) === 0x80) {
+          start++;
+        }
+        if (start >= bytes.length) return '';
+        return utf8Decoder.decode(bytes.subarray(start));
+      }
+      function trimStreamRawTail(stream) {
+        const currentBytes = stream.rawBytes - stream.rawStartBytes;
+        if (currentBytes <= RAW_LOG_TRIM_TRIGGER_BYTES || !stream.rawText) return false;
+        const bytes = utf8Encoder.encode(stream.rawText);
+        if (bytes.length <= RAW_LOG_MAX_BYTES) return false;
+        let skip = bytes.length - RAW_LOG_MAX_BYTES;
+        while (skip < bytes.length && (bytes[skip] & 0xC0) === 0x80) {
+          skip++;
+        }
+        if (skip >= bytes.length) {
+          stream.rawText = '';
+          stream.rawStartBytes = stream.rawBytes;
+        } else {
+          stream.rawText = utf8Decoder.decode(bytes.subarray(skip));
+          stream.rawStartBytes = stream.rawBytes - (bytes.length - skip);
+        }
+        stream.rawTruncated = true;
+        return true;
+      }
+      function formatStreamRawDisplay(stream, emptyText = '(empty log)') {
+        if (!stream.rawText) {
+          return stream.rawTruncated ? RAW_LOG_TRUNC_NOTICE : emptyText;
+        }
+        return stream.rawTruncated ? RAW_LOG_TRUNC_NOTICE + stream.rawText : stream.rawText;
       }
       function rawOverlapMatches(stream, offset, size, textChunk) {
         const overlapStart = Math.max(offset, stream.rawStartBytes);
@@ -859,9 +894,12 @@
             rawText: '',
             rawStartBytes: 0,
             rawBytes: 0,
+            rawTruncated: false,
+            rawVersion: nextRawVersion++,
             lastSSEBytes: 0,
             hasRawData: false,
             needsHydrate: false,
+            hydrateRetries: 0,
             episode: 0,
             hydrated: false,
             hydrating: false
@@ -880,9 +918,12 @@
         stream.rawText = '';
         stream.rawStartBytes = 0;
         stream.rawBytes = 0;
+        stream.rawTruncated = false;
+        stream.rawVersion = nextRawVersion++;
         stream.lastSSEBytes = 0;
         stream.hasRawData = false;
         stream.needsHydrate = false;
+        stream.hydrateRetries = 0;
         stream.hydrated = false;
         stream.hydrating = false;
         stream.episode += 1;
@@ -915,6 +956,7 @@
         const hasOffsets = typeof data.offset === 'number' && typeof data.size === 'number';
         let episodeReset = false;
         let scheduleHydrate = false;
+        let rawChanged = false;
         if (hasOffsets) {
           const overlapMismatch =
             stream.hasRawData &&
@@ -922,15 +964,21 @@
             data.offset < stream.rawBytes &&
             data.size > stream.rawStartBytes &&
             !rawOverlapMatches(stream, data.offset, data.size, textChunk);
+          const restartedFromZero =
+            stream.hasRawData &&
+            stream.rawStartBytes > 0 &&
+            data.offset === 0 &&
+            data.size <= stream.rawStartBytes;
           const isNewEpisode =
             (stream.lastSSEBytes > 0 && data.size < stream.lastSSEBytes) ||
-            overlapMismatch;
+            overlapMismatch ||
+            restartedFromZero;
           if (isNewEpisode) {
             resetRunStreamEpisode(stream, key);
             episodeReset = true;
           } else if (stream.hasRawData && data.size < stream.rawBytes) {
             stream.lastSSEBytes = Math.max(stream.lastSSEBytes, data.size);
-            return { ignored: true, episodeReset: false, scheduleHydrate: false };
+            return { ignored: true, episodeReset: false, scheduleHydrate: false, rawChanged: false };
           }
           stream.lastSSEBytes = Math.max(stream.lastSSEBytes, data.size);
           if (textChunk) {
@@ -939,6 +987,7 @@
               stream.rawBytes = data.size;
               stream.rawText = textChunk;
               stream.hasRawData = data.size > data.offset;
+              rawChanged = true;
               if (data.offset > 0) {
                 stream.needsHydrate = true;
                 scheduleHydrate = true;
@@ -953,6 +1002,7 @@
                 stream.rawText += textChunk;
               }
               stream.rawBytes = data.size;
+              rawChanged = true;
             }
           } else if (data.size > stream.rawBytes) {
             stream.needsHydrate = true;
@@ -962,6 +1012,11 @@
           stream.rawText += textChunk;
           stream.rawBytes += utf8ByteLen(textChunk);
           stream.hasRawData = true;
+          rawChanged = true;
+        }
+        if (rawChanged) {
+          trimStreamRawTail(stream);
+          stream.rawVersion = nextRawVersion++;
         }
         if (data.format) stream.format = data.format;
         if (data.current_activity) {
@@ -978,32 +1033,46 @@
         if (Array.isArray(data.updated_steps) && data.updated_steps.length > 0) {
           mergeStepsIntoStream(stream, data.updated_steps);
         }
-        return { ignored: false, episodeReset, scheduleHydrate };
+        return { ignored: false, episodeReset, scheduleHydrate, rawChanged };
       }
 
       function applyHydrateSnapshotToStream(stream, data) {
         stream.hydrated = true;
         const logText = data.log || '';
-        const snapBytes = typeof data.size === 'number' ? data.size : utf8ByteLen(logText);
+        // Forward-compatible with bounded /logs/ tail snapshots (log_offset, truncated)
+        // returned once serveChangeLog switches to runner.ReadLogSnapshot.
+        const snapStart = typeof data.log_offset === 'number' && data.log_offset >= 0 ? data.log_offset : 0;
+        const snapBytes = typeof data.size === 'number' ? data.size : (snapStart + utf8ByteLen(logText));
+        const snapTruncated = Boolean(data.truncated) || snapStart > 0;
         const snapshotIsFresher = !stream.hasRawData || snapBytes >= stream.rawBytes;
+        let rawChanged = false;
         if (snapshotIsFresher) {
           stream.rawText = logText;
-          stream.rawStartBytes = 0;
+          stream.rawStartBytes = snapStart;
           stream.rawBytes = snapBytes;
+          stream.rawTruncated = snapTruncated;
           stream.hasRawData = snapBytes > 0;
+          rawChanged = true;
           if (snapBytes >= stream.lastSSEBytes) {
             stream.needsHydrate = false;
+            stream.hydrateRetries = 0;
           }
-        } else if (stream.rawStartBytes > 0) {
-          if (snapBytes >= stream.rawStartBytes) {
-            stream.rawText = logText + sliceUtf8Tail(stream.rawText, snapBytes - stream.rawStartBytes);
-          } else {
-            stream.rawText = logText + stream.rawText;
-          }
-          stream.rawStartBytes = 0;
+        } else if (stream.rawStartBytes > 0 && !stream.rawTruncated && snapStart < stream.rawStartBytes && snapBytes >= stream.rawStartBytes) {
+          stream.rawText = logText + sliceUtf8Tail(stream.rawText, snapBytes - stream.rawStartBytes);
+          stream.rawStartBytes = snapStart;
+          stream.rawTruncated = snapTruncated;
+          rawChanged = true;
           if (stream.rawBytes >= stream.lastSSEBytes) {
             stream.needsHydrate = false;
+            stream.hydrateRetries = 0;
           }
+        } else if (stream.rawTruncated && stream.rawBytes >= stream.lastSSEBytes) {
+          stream.needsHydrate = false;
+          stream.hydrateRetries = 0;
+        }
+        if (rawChanged) {
+          trimStreamRawTail(stream);
+          stream.rawVersion = nextRawVersion++;
         }
         if (data.format && (snapshotIsFresher || stream.format === 'plain')) {
           stream.format = data.format;
@@ -1524,7 +1593,9 @@
           const pre = document.createElement('pre');
           pre.className = 'log-pre';
           pre.dataset.liveKey = key;
-          pre.textContent = stream.rawText || (stream.hydrated ? '(empty log)' : 'Loading log...');
+          pre.dataset.rawVersion = String(stream.rawVersion);
+          pre.dataset.rawEpisode = String(stream.episode);
+          pre.textContent = formatStreamRawDisplay(stream, stream.hydrated ? '(empty log)' : 'Loading log...');
           bodyEl.appendChild(pre);
           pre.scrollTop = pre.scrollHeight;
           return;
@@ -1587,8 +1658,14 @@
         if (mode === 'raw') {
           const pre = card.querySelector(`pre[data-live-key="${CSS.escape(key)}"]`);
           if (pre) {
-            pre.textContent = stream.rawText || '(empty log)';
-            pre.scrollTop = pre.scrollHeight;
+            const verStr = String(stream.rawVersion);
+            const epStr = String(stream.episode);
+            if (pre.dataset.rawVersion !== verStr || pre.dataset.rawEpisode !== epStr) {
+              pre.dataset.rawVersion = verStr;
+              pre.dataset.rawEpisode = epStr;
+              pre.textContent = formatStreamRawDisplay(stream, stream.hydrated ? '(empty log)' : 'Loading log...');
+              pre.scrollTop = pre.scrollHeight;
+            }
           }
           return;
         }
@@ -1644,7 +1721,8 @@
         } finally {
           if (stream.episode === reqEpisode) {
             stream.hydrating = false;
-            if (!hadError && runStreams.get(key) === stream && stream.needsHydrate && snapBytes < stream.lastSSEBytes) {
+            if (!hadError && runStreams.get(key) === stream && stream.needsHydrate && snapBytes < stream.lastSSEBytes && stream.hydrateRetries < MAX_HYDRATE_RETRIES) {
+              stream.hydrateRetries += 1;
               stream.needsHydrate = false;
               hydrateRunStream(psNum, actor, key);
             }
@@ -1659,6 +1737,8 @@
           if (last30 && data.log) {
             const lines = text.trimEnd().split('\n');
             if (lines.length > 30) text = lines.slice(-30).join('\n');
+          } else if (data.truncated && data.log) {
+            text = RAW_LOG_TRUNC_NOTICE + text;
           }
           preEl.textContent = text;
           preEl.scrollTop = preEl.scrollHeight;
