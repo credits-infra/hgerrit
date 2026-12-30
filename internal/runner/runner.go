@@ -238,6 +238,127 @@ func LogPath(gitCommonDir, changeID string, psNum int, actor string) string {
 	return filepath.Join(gitCommonDir, "hgerrit", "logs", changeID, fmt.Sprintf("ps%d", psNum), actor+".log")
 }
 
+// LogSnapshot holds a bounded, sanitized UTF-8 tail of a log file alongside
+// full-file sanitized byte size and parsed stream metadata.
+type LogSnapshot struct {
+	Log       string
+	LogOffset int64
+	Size      int64
+	Truncated bool
+	Parsed    ParsedLog
+}
+
+const logReadChunkBytes = 64 * 1024
+
+func trimUTF8Tail(buf []byte, maxBytes int) []byte {
+	if maxBytes <= 0 || len(buf) <= maxBytes {
+		return buf
+	}
+	skip := len(buf) - maxBytes
+	for skip < len(buf) && (buf[skip]&0xC0) == 0x80 {
+		skip++
+	}
+	if skip >= len(buf) {
+		return buf[:0]
+	}
+	n := copy(buf, buf[skip:])
+	return buf[:n]
+}
+
+// ReadLogSnapshot streams path in fixed-size chunks, sanitizes UTF-8 across chunk
+// boundaries, feeds sanitized UTF-8 into StreamParser (matching the /logs/ HTTP
+// path), computes the full sanitized UTF-8 byte Size (matching SSE LogChunk
+// offsets), and retains at most the last maxTailBytes bytes in Log on a UTF-8
+// codepoint boundary. When maxTailBytes <= 0, the full sanitized log is retained.
+// Callers exposing Log over HTTP alongside Size must also expose LogOffset so
+// clients can align tail snapshots with SSE offsets.
+func ReadLogSnapshot(path string, maxTailBytes int) (LogSnapshot, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return LogSnapshot{}, err
+	}
+	defer f.Close()
+
+	parser := NewStreamParser()
+	readBuf := make([]byte, logReadChunkBytes)
+	var scratch []byte
+	var pending [3]byte
+	pendLen := 0
+	var tail []byte
+	var totalSize int64
+
+	trimThreshold := 0
+	if maxTailBytes > 0 {
+		// Hysteresis keeps tail compaction amortized O(n) for large maxTailBytes.
+		extra := max(logReadChunkBytes, maxTailBytes)
+		trimThreshold = maxTailBytes + extra
+		if trimThreshold < maxTailBytes {
+			trimThreshold = maxTailBytes
+		}
+	}
+
+	appendSanitized := func(raw []byte) {
+		if len(raw) == 0 {
+			return
+		}
+		sanitized := SanitizeUTF8(raw)
+		parser.Feed([]byte(sanitized))
+		totalSize += int64(len(sanitized))
+		tail = append(tail, sanitized...)
+		if trimThreshold > 0 && len(tail) > trimThreshold {
+			tail = trimUTF8Tail(tail, maxTailBytes)
+		}
+	}
+
+	for {
+		n, readErr := f.Read(readBuf)
+		if n > 0 {
+			var combined []byte
+			if pendLen > 0 {
+				scratch = append(scratch[:0], pending[:pendLen]...)
+				scratch = append(scratch, readBuf[:n]...)
+				combined = scratch
+				pendLen = 0
+			} else {
+				combined = readBuf[:n]
+			}
+			hold := 0
+			if readErr != io.EOF {
+				hold = trailingIncompleteUTF8(combined)
+			}
+			emitLen := len(combined) - hold
+			appendSanitized(combined[:emitLen])
+			if hold > 0 {
+				copy(pending[:hold], combined[emitLen:])
+				pendLen = hold
+			}
+		}
+		if readErr == io.EOF {
+			if pendLen > 0 {
+				appendSanitized(pending[:pendLen])
+				pendLen = 0
+			}
+			break
+		}
+		if readErr != nil {
+			return LogSnapshot{}, readErr
+		}
+	}
+
+	if maxTailBytes > 0 {
+		tail = trimUTF8Tail(tail, maxTailBytes)
+	}
+	parser.Flush()
+	logOffset := totalSize - int64(len(tail))
+	return LogSnapshot{
+		Log:       string(tail),
+		LogOffset: logOffset,
+		Size:      totalSize,
+		Truncated: logOffset > 0,
+		Parsed:    parser.Snapshot(),
+	}, nil
+}
+
 // ReadLogTail reads up to the last maxLines lines from a log file.
 func ReadLogTail(path string, maxLines int) (string, error) {
 	data, err := os.ReadFile(path)

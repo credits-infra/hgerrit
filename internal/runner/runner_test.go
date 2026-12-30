@@ -560,3 +560,138 @@ func TestRunCommandSplitLoneF0AndTruncatedPrefixOrdering(t *testing.T) {
 		})
 	}
 }
+
+func TestReadLogSnapshotBoundedTailAndChunkBoundaries(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Small file <= cap returns full content without truncation.
+	smallPath := filepath.Join(dir, "small.log")
+	smallContent := "hello 中文\nline 2\n"
+	if err := os.WriteFile(smallPath, []byte(smallContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := ReadLogSnapshot(smallPath, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Truncated || snap.LogOffset != 0 || snap.Size != int64(len(smallContent)) || snap.Log != smallContent {
+		t.Fatalf("unexpected small snapshot: %+v", snap)
+	}
+	if snap.Parsed.Format != LogFormatPlain || snap.Parsed.CurrentActivity != "line 2" {
+		t.Fatalf("unexpected parsed metadata: %+v", snap.Parsed)
+	}
+
+	// 2. Large file with multi-byte UTF-8 rune split across 64 KiB read boundary + invalid byte.
+	largePath := filepath.Join(dir, "large.log")
+	var rawBuf []byte
+	rawBuf = append(rawBuf, make([]byte, logReadChunkBytes-2)...)
+	for i := range rawBuf {
+		rawBuf[i] = 'a'
+	}
+	rawBuf[10] = 0xff // invalid byte early in file (expands to 3-byte U+FFFD in sanitized size)
+	rawBuf = append(rawBuf, []byte("中")...)
+	rawBuf = append(rawBuf, []byte("\n")...)
+	tailMarker := "final-中文-activity\n"
+	rawBuf = append(rawBuf, []byte(strings.Repeat("b", 1024)+"\n")...)
+	rawBuf = append(rawBuf, []byte(tailMarker)...)
+	if err := os.WriteFile(largePath, rawBuf, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	wantFull := SanitizeUTF8(rawBuf)
+	maxTail := 200
+	lSnap, err := ReadLogSnapshot(largePath, maxTail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !lSnap.Truncated || lSnap.LogOffset <= 0 {
+		t.Fatalf("expected truncated snapshot with positive offset, got offset=%d truncated=%v", lSnap.LogOffset, lSnap.Truncated)
+	}
+	if lSnap.Size != int64(len(wantFull)) {
+		t.Fatalf("size mismatch: got %d want %d", lSnap.Size, len(wantFull))
+	}
+	if len(lSnap.Log) > maxTail || !utf8.ValidString(lSnap.Log) {
+		t.Fatalf("expected valid UTF-8 tail <= %d bytes, got len=%d valid=%v", maxTail, len(lSnap.Log), utf8.ValidString(lSnap.Log))
+	}
+	if lSnap.LogOffset+int64(len(lSnap.Log)) != lSnap.Size {
+		t.Fatalf("offset invariant violated: offset=%d len=%d size=%d", lSnap.LogOffset, len(lSnap.Log), lSnap.Size)
+	}
+	if !strings.HasSuffix(lSnap.Log, tailMarker) || wantFull[lSnap.LogOffset:] != lSnap.Log {
+		t.Fatalf("tail content mismatch at offset %d", lSnap.LogOffset)
+	}
+	if lSnap.Parsed.CurrentActivity != "final-中文-activity" {
+		t.Fatalf("expected CurrentActivity='final-中文-activity', got %q", lSnap.Parsed.CurrentActivity)
+	}
+
+	// 3. Tail cap smaller than a single trailing rune returns empty valid tail at EOF offset.
+	tinyPath := filepath.Join(dir, "tiny.log")
+	if err := os.WriteFile(tinyPath, []byte("🚀"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tSnap, err := ReadLogSnapshot(tinyPath, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tSnap.Truncated || tSnap.Log != "" || tSnap.LogOffset != 4 || tSnap.Size != 4 {
+		t.Fatalf("unexpected tiny-cap snapshot: %+v", tSnap)
+	}
+
+	// 4. Non-existent file propagates error.
+	if _, err := ReadLogSnapshot(filepath.Join(dir, "missing.log"), 1024); !os.IsNotExist(err) {
+		t.Fatalf("expected ErrNotExist, got %v", err)
+	}
+
+	// 5. Split UTF-8 across chunk boundary with maxTailBytes <= 0 preserves full sanitized content.
+	splitFull, err := ReadLogSnapshot(largePath, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if splitFull.Truncated || splitFull.LogOffset != 0 || splitFull.Log != wantFull || splitFull.Size != int64(len(wantFull)) {
+		t.Fatalf("full snapshot across 64KiB boundary mismatched: truncated=%v offset=%d size=%d want=%d", splitFull.Truncated, splitFull.LogOffset, splitFull.Size, len(wantFull))
+	}
+
+	// 6. Truncated 3-byte UTF-8 prefix at EOF (single read) and at exact chunk boundary (pending flush on EOF).
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{name: "short_eof_truncated", size: 16},
+		{name: "chunk_boundary_pending_eof_flush", size: logReadChunkBytes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, tc.name+".log")
+			buf := []byte(strings.Repeat("x", tc.size))
+			buf[tc.size-2] = 0xE4
+			buf[tc.size-1] = 0xB8
+			if err := os.WriteFile(p, buf, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			want := SanitizeUTF8(buf)
+			s, err := ReadLogSnapshot(p, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !s.Truncated || s.Size != int64(len(want)) || s.LogOffset+int64(len(s.Log)) != s.Size {
+				t.Fatalf("unexpected truncated EOF snapshot invariants: %+v wantSize=%d", s, len(want))
+			}
+			if s.Log != "xxxx\uFFFD\uFFFD" || want[s.LogOffset:] != s.Log || !utf8.ValidString(s.Log) {
+				t.Fatalf("expected tail xxxx\\uFFFD\\uFFFD, got %q (offset=%d size=%d)", s.Log, s.LogOffset, s.Size)
+			}
+		})
+	}
+
+	// 7. Invalid UTF-8 inside unstructured JSONL line matches ParseLog(SanitizeUTF8(data)) in-memory.
+	invalidJSONLPath := filepath.Join(dir, "invalid-jsonl.log")
+	invalidJSONL := append([]byte(`{"type":"agent_start"}`+"\n"), 0xff, 'b', 'a', 'd', '\n')
+	if err := os.WriteFile(invalidJSONLPath, invalidJSONL, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	jSnap, err := ReadLogSnapshot(invalidJSONLPath, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantParsed := ParseLog(SanitizeUTF8(invalidJSONL))
+	if jSnap.Parsed.Format != wantParsed.Format || len(jSnap.Parsed.Steps) != len(wantParsed.Steps) || jSnap.Parsed.Steps[0].Content != wantParsed.Steps[0].Content {
+		t.Fatalf("Parsed mismatch vs ParseLog(SanitizeUTF8): got %+v want %+v", jSnap.Parsed, wantParsed)
+	}
+}
