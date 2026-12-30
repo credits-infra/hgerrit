@@ -1039,8 +1039,6 @@
       function applyHydrateSnapshotToStream(stream, data) {
         stream.hydrated = true;
         const logText = data.log || '';
-        // Forward-compatible with bounded /logs/ tail snapshots (log_offset, truncated)
-        // returned once serveChangeLog switches to runner.ReadLogSnapshot.
         const snapStart = typeof data.log_offset === 'number' && data.log_offset >= 0 ? data.log_offset : 0;
         const snapBytes = typeof data.size === 'number' ? data.size : (snapStart + utf8ByteLen(logText));
         const snapTruncated = Boolean(data.truncated) || snapStart > 0;
@@ -1737,7 +1735,7 @@
           if (last30 && data.log) {
             const lines = text.trimEnd().split('\n');
             if (lines.length > 30) text = lines.slice(-30).join('\n');
-          } else if (data.truncated && data.log) {
+          } else if ((data.truncated || Number(data.log_offset) > 0) && data.log) {
             text = RAW_LOG_TRUNC_NOTICE + text;
           }
           preEl.textContent = text;

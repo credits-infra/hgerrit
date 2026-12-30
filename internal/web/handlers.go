@@ -137,18 +137,22 @@ func serveChangeDiff(w http.ResponseWriter, r *http.Request, eng *core.Engine, c
 	})
 }
 
+const maxLogResponseBytes = 256 * 1024
+
 func serveChangeLog(w http.ResponseWriter, gitCommonDir, changeID string, psNum int, actor string) {
 	if strings.Contains(actor, "/") || strings.Contains(actor, "..") {
 		writeJSONError(w, http.StatusBadRequest, "invalid actor name")
 		return
 	}
 	path := runner.LogPath(gitCommonDir, changeID, psNum, actor)
-	data, err := os.ReadFile(path)
+	snap, err := runner.ReadLogSnapshot(path, maxLogResponseBytes)
 	if err != nil {
 		if os.IsNotExist(err) {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"log":              "",
+				"log_offset":       0,
 				"size":             0,
+				"truncated":        false,
 				"exists":           false,
 				"format":           runner.LogFormatPlain,
 				"current_activity": "",
@@ -160,18 +164,18 @@ func serveChangeLog(w http.ResponseWriter, gitCommonDir, changeID string, psNum 
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	raw := runner.SanitizeUTF8(data)
-	parsed := runner.ParseLog(raw)
-	steps := parsed.Steps
+	steps := snap.Parsed.Steps
 	if steps == nil {
 		steps = []runner.StreamStep{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"log":              raw,
-		"size":             len(raw),
+		"log":              snap.Log,
+		"log_offset":       snap.LogOffset,
+		"size":             snap.Size,
+		"truncated":        snap.Truncated,
 		"exists":           true,
-		"format":           parsed.Format,
-		"current_activity": parsed.CurrentActivity,
+		"format":           snap.Parsed.Format,
+		"current_activity": snap.Parsed.CurrentActivity,
 		"step_count":       len(steps),
 		"steps":            steps,
 	})

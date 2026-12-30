@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/endcredits/hgerrit/internal/core"
 	"github.com/endcredits/hgerrit/internal/daemon"
@@ -1041,5 +1042,106 @@ const runStreams = new Map();
 		if err != nil {
 			t.Fatalf("node stream state-machine test failed: %v\n%s", err, string(out))
 		}
+	}
+}
+
+func TestServeChangeLogCapsLargePlainLogTail(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	initTestRepoDir(t, repo)
+	pool := daemon.NewPool(filepath.Join(t.TempDir(), "repos.json"), time.Minute)
+	defer pool.Close()
+
+	ctx := context.Background()
+	re, err := pool.GetOrLoad(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := re.Engine.CreateChange(ctx, "orch", "Large plain log tail cap test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := NewDaemonServer(pool, DaemonOptions{
+		ListenAddr: "127.0.0.1:0",
+		TokenPath:  filepath.Join(t.TempDir(), "ui.token"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	baseURL, err := srv.Start(srvCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing log returns log_offset=0 and truncated=false.
+	missResp, err := http.Get(baseURL + "/api/repos/" + re.RepoID + "/changes/" + ch.ID + "/logs/1/no-such-actor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missResp.StatusCode != http.StatusOK {
+		missResp.Body.Close()
+		t.Fatalf("expected 200 OK for missing log, got %d", missResp.StatusCode)
+	}
+	var missBody struct {
+		Exists    bool  `json:"exists"`
+		LogOffset int64 `json:"log_offset"`
+		Size      int64 `json:"size"`
+		Truncated bool  `json:"truncated"`
+	}
+	if err := json.NewDecoder(missResp.Body).Decode(&missBody); err != nil {
+		missResp.Body.Close()
+		t.Fatal(err)
+	}
+	missResp.Body.Close()
+	if missBody.Exists || missBody.LogOffset != 0 || missBody.Size != 0 || missBody.Truncated {
+		t.Fatalf("unexpected missing log payload: %+v", missBody)
+	}
+
+	// Large plain log (> maxLogResponseBytes) returns UTF-8-aligned tail with exact full size.
+	logPath := runner.LogPath(re.GitCommonDir, ch.ID, 1, "plain-big")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var big strings.Builder
+	big.WriteString(strings.Repeat("中文日志行\n", 25*1024)) // > 375 KiB UTF-8
+	big.WriteString("final-tail-marker\n")
+	full := big.String()
+	if err := os.WriteFile(logPath, []byte(full), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := http.Get(baseURL + "/api/repos/" + re.RepoID + "/changes/" + ch.ID + "/logs/1/plain-big")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", resp.StatusCode)
+	}
+	var got struct {
+		Log             string `json:"log"`
+		LogOffset       int64  `json:"log_offset"`
+		Size            int64  `json:"size"`
+		Truncated       bool   `json:"truncated"`
+		Exists          bool   `json:"exists"`
+		Format          string `json:"format"`
+		CurrentActivity string `json:"current_activity"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Exists || !got.Truncated || got.LogOffset <= 0 {
+		t.Fatalf("expected truncated existing log with positive offset, got exists=%v truncated=%v offset=%d", got.Exists, got.Truncated, got.LogOffset)
+	}
+	if got.Size != int64(len(full)) || len(got.Log) > maxLogResponseBytes || !utf8.ValidString(got.Log) {
+		t.Fatalf("invalid bounded tail response: size=%d want=%d tailLen=%d validUTF8=%v", got.Size, len(full), len(got.Log), utf8.ValidString(got.Log))
+	}
+	if got.LogOffset+int64(len(got.Log)) != got.Size || full[got.LogOffset:] != got.Log {
+		t.Fatalf("tail offset invariant mismatch: offset=%d tailLen=%d size=%d", got.LogOffset, len(got.Log), got.Size)
+	}
+	if got.Format != runner.LogFormatPlain || got.CurrentActivity != "final-tail-marker" {
+		t.Fatalf("unexpected format/activity: format=%q activity=%q", got.Format, got.CurrentActivity)
 	}
 }
