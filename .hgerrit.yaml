@@ -12,18 +12,18 @@ verified:
   - "go test ./..."
 
 reviewers:
-  - actor: "pi-deepseek4-1"
+  - actor: "pi-kimi-k3p2-flash"
     driver: "exec"
     timeout_sec: 1200
     cmd:
       - "pi"
       - "--no-session"
       - "--provider"
-      - "commandcode"
+      - "kimi-coding"
       - "--model"
-      - "deepseek/deepseek-v4.1-flash"
+      - "k3.2-flash"
       - "--tools"
-      - "read,grep,find,ls,mcp__hgerrit_ds4_1__*"
+      - "read,grep,find,ls,codemode,mcp__hgerrit_kimi_k3p2_flash__*"
       - "-p"
       - "--mode"
       - "json"
@@ -38,7 +38,7 @@ reviewers:
 
   - actor: "pi-glm5-3"
     driver: "exec"
-    timeout_sec: 600
+    timeout_sec: 1200
     cmd:
       - "pi"
       - "--no-session"
@@ -47,7 +47,7 @@ reviewers:
       - "--model"
       - "z-ai/glm-5.3-flash"
       - "--tools"
-      - "read,grep,find,ls,mcp__hgerrit_glm5_3__*"
+      - "read,grep,find,ls,codemode,mcp__hgerrit_glm5_3__*"
       - "--thinking"
       - "max"
       - "-p"
@@ -59,7 +59,6 @@ reviewers:
         Always pass cwd="{{.Worktree}}" when calling hgerrit MCP tools (get_inbox, get_file_diff, add_thread, reply_thread, vote).
         Focus on real bugs, concurrency/lifecycle races, security boundaries, protocol/API edge cases, and regressions in the changed files.
         Do not modify files. File concise, actionable threads with exact file paths and line numbers, then submit your final vote (-2, -1, +1, or +2).
-
 
 hooks:
   on_triage_ready: []
