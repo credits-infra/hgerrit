@@ -2,6 +2,7 @@
 
 import {
   apiBase,
+  clearStatusBanner,
   escapeHTML,
   fetchJSON,
   formatRelTime,
@@ -227,6 +228,7 @@ export function renderVotes(detail, onReloadDetail) {
           body: JSON.stringify({ actor: btn.dataset.actor })
         });
         if (state.activeRepoID === targetRepo && state.activeChangeID === targetChange) {
+          clearStatusBanner();
           await onReloadDetail(false);
         }
       } catch (err) {
