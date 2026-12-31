@@ -17,7 +17,12 @@ import (
 	"unicode/utf8"
 )
 
-const defaultBatchWindow = 100 * time.Millisecond
+const (
+	defaultBatchWindow = 100 * time.Millisecond
+	// Keep aligned with /logs/ and UI raw-tail caps (256 KiB) so ordinary
+	// throughput stays contiguous while multi-MiB bursts stay bounded.
+	maxLogChunkBytes = 256 * 1024
+)
 
 // RunSpec describes a subprocess invocation captured to disk and SSE.
 type RunSpec struct {
@@ -250,6 +255,7 @@ type LogSnapshot struct {
 
 const logReadChunkBytes = 64 * 1024
 
+// Keep in sync with trimUTF8TailString: both define the shared SSE/snapshot UTF-8 tail offset space.
 func trimUTF8Tail(buf []byte, maxBytes int) []byte {
 	if maxBytes <= 0 || len(buf) <= maxBytes {
 		return buf
@@ -504,6 +510,22 @@ func (bw *batchWriter) loop() {
 	}
 }
 
+// Keep in sync with trimUTF8Tail: both define the shared SSE/snapshot UTF-8 tail offset space.
+func trimUTF8TailString(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	skip := len(s) - maxBytes
+	// Advance past UTF-8 continuation bytes so no rune is split at the leading edge.
+	for skip < len(s) && (s[skip]&0xC0) == 0x80 {
+		skip++
+	}
+	if skip >= len(s) {
+		return ""
+	}
+	return s[skip:]
+}
+
 func (bw *batchWriter) flush(final bool) {
 	bw.mu.Lock()
 	raw := bw.buf.Bytes()
@@ -530,19 +552,22 @@ func (bw *batchWriter) flush(final bool) {
 	bw.lastFormat = format
 	bw.lastActivity = activity
 	bw.lastStepCount = stepCount
-	offset := bw.emittedBytes
 	bw.emittedBytes += int64(len(chunk))
 	endOffset := bw.emittedBytes
 	bw.mu.Unlock()
 
+	// Emit at most one EventLog per flush so multi-MiB bursts cannot overflow
+	// drop-on-full Broker/Hub channels; clients repair gaps via bounded /logs/.
+	tail := trimUTF8TailString(chunk, maxLogChunkBytes)
+	chunkOffset := endOffset - int64(len(tail))
 	bw.broker.Publish(Event{
 		ChangeID: bw.changeID,
 		Type:     EventLog,
 		Actor:    bw.actor,
 		Patchset: bw.psNum,
 		Data: LogChunk{
-			Text:            chunk,
-			Offset:          offset,
+			Text:            tail,
+			Offset:          chunkOffset,
 			Size:            endOffset,
 			Format:          format,
 			CurrentActivity: activity,

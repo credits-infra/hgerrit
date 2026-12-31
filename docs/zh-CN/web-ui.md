@@ -33,7 +33,7 @@
 | `/api/events` | `GET` | 建立全局 SSE 长连接，使用包含 `repo_id`、`repo_name` 与 `event` 的 `GlobalEvent` 推送跨仓库动态 |
 | `/api/repos/{repo_id}/changes/{id}` | `GET` | 返回指定仓库的 Change 详情、仓库标识与实时监听状态 |
 | `/api/repos/{repo_id}/changes/{id}/diff` | `GET` | 支持 `from` 与 `to` 参数；传 `stats_only=1` 时只返回文件列表与行数统计，传 `file=<path>` 时按需返回单个文件的 Diff |
-| `/api/repos/{repo_id}/changes/{id}/logs/{ps}/{actor}` | `GET` | 返回指定 Patchset 与 Actor 的执行日志（`log` 为最多最后 256 KiB 的净化 UTF-8 尾部区间 `[log_offset, size)`，`log_offset` 为起始字节偏移，`size` 为完整净化 UTF-8 字节长度并与 SSE `LogChunk` 偏移一致，`truncated` 标示是否已裁剪早期输出，另含 `exists`）及结构化解析结果（`format`、`current_activity`、`step_count`、`steps`） |
+| `/api/repos/{repo_id}/changes/{id}/logs/{ps}/{actor}` | `GET` | 返回指定 Patchset 与 Actor 的执行日志（`log` 为最多最后 256 KiB 的净化 UTF-8 尾部区间 `[log_offset, size)`，`log_offset` 为起始字节偏移，`size` 为完整净化 UTF-8 字节长度并与 SSE `LogChunk` 偏移一致，`truncated` 标示是否已裁剪早期输出，另含 `exists`）及结构化解析结果（`format`、`current_activity`、`step_count`、`steps`）。实时 SSE `LogChunk` 每个 100 ms 窗口最多推送 1 条且仅保留末尾 256 KiB，客户端检测到偏移间隙（`offset > 已收字节`）时通过本接口补齐 |
 | `/api/repos/{repo_id}/changes/{id}/override` | `POST` | 校验身份后执行 `Human-Override`（`+1` 或 `-1`） |
 | `/api/repos/{repo_id}/changes/{id}/reviewer-skip` | `POST` | 校验身份后跳过指定 Reviewer 节点并重新计算投票状态 |
 

@@ -695,3 +695,128 @@ func TestReadLogSnapshotBoundedTailAndChunkBoundaries(t *testing.T) {
 		t.Fatalf("Parsed mismatch vs ParseLog(SanitizeUTF8): got %+v want %+v", jSnap.Parsed, wantParsed)
 	}
 }
+
+func TestTrimUTF8TailStringAndBurstEmission(t *testing.T) {
+	// Edge case: tiny cap smaller than a 4-byte rune returns empty valid tail.
+	if got := trimUTF8TailString("🚀", 2); got != "" {
+		t.Fatalf("expected empty tail for cap < rune size, got %q", got)
+	}
+	if got := trimUTF8TailString("🚀ok", 4); got != "ok" {
+		t.Fatalf("expected UTF-8 aligned tail %q, got %q", "ok", got)
+	}
+
+	// 1. Plain burst (> maxLogChunkBytes) emits bounded UTF-8 tail event(s) with exact offset/size invariants.
+	broker := NewBroker()
+	ch, unsub := broker.Subscribe("chg-burst")
+	defer unsub()
+
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "burst.log")
+	line := "中文日志🚀0123456789abcdef\n"
+	payload := strings.Repeat(line, 10000) // ~330 KiB UTF-8 (> 256 KiB)
+	srcPath := filepath.Join(dir, "src.txt")
+	if err := os.WriteFile(srcPath, []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := RunCommand(context.Background(), broker, RunSpec{
+		ChangeID:    "chg-burst",
+		PatchsetNum: 1,
+		Actor:       "plain-burst",
+		Workdir:     dir,
+		Cmd:         []string{"cat", srcPath},
+		LogPath:     logPath,
+		Timeout:     5 * time.Second,
+	})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("RunCommand failed: res=%+v err=%v", res, err)
+	}
+
+	var prevSize int64
+	var lastChunk LogChunk
+	sawTrimmed := false
+	chunks := 0
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Type != EventLog {
+				continue
+			}
+			chunk, ok := ev.Data.(LogChunk)
+			if !ok {
+				continue
+			}
+			chunks++
+			if len(chunk.Text) > maxLogChunkBytes {
+				t.Fatalf("chunk %d exceeded maxLogChunkBytes: %d > %d", chunks, len(chunk.Text), maxLogChunkBytes)
+			}
+			if !utf8.ValidString(chunk.Text) {
+				t.Fatalf("chunk %d contains invalid UTF-8", chunks)
+			}
+			if chunk.Offset < prevSize || chunk.Offset+int64(len(chunk.Text)) != chunk.Size {
+				t.Fatalf("invalid chunk bounds %d: prev=%d offset=%d size=%d len=%d", chunks, prevSize, chunk.Offset, chunk.Size, len(chunk.Text))
+			}
+			if chunk.Offset > prevSize {
+				sawTrimmed = true
+			}
+			if payload[chunk.Offset:chunk.Size] != chunk.Text {
+				t.Fatalf("chunk %d text mismatch for range [%d,%d)", chunks, chunk.Offset, chunk.Size)
+			}
+			prevSize = chunk.Size
+			lastChunk = chunk
+		default:
+			goto done
+		}
+	}
+done:
+	if chunks == 0 || !sawTrimmed || lastChunk.Size != int64(len(payload)) {
+		t.Fatalf("unexpected burst emission: chunks=%d sawTrimmed=%v lastSize=%d wantSize=%d", chunks, sawTrimmed, lastChunk.Size, len(payload))
+	}
+	diskBytes, err := os.ReadFile(logPath)
+	if err != nil || string(diskBytes) != payload {
+		t.Fatalf("disk log must remain complete: err=%v len=%d want=%d", err, len(diskBytes), len(payload))
+	}
+
+	// 2. Direct single-flush JSONL burst (> maxLogChunkBytes) delivers UpdatedSteps on the single bounded tail event.
+	jBroker := NewBroker()
+	jCh, jUnsub := jBroker.Subscribe("chg-jsonl-burst")
+	defer jUnsub()
+	bw := newBatchWriter(jBroker, "chg-jsonl-burst", 1, "pi-burst", time.Hour)
+	filler := strings.Repeat("x", maxLogChunkBytes+4096)
+	jsonlBurst := `{"type":"agent_start"}` + "\n" +
+		`{"type":"tool_execution_start","toolCallId":"tb-1","toolName":"read","args":{"path":"a.go"}}` + "\n" +
+		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"` + filler + `"}}` + "\n" +
+		`{"type":"agent_end"}` + "\n"
+	if _, err := bw.Write([]byte(jsonlBurst)); err != nil {
+		t.Fatal(err)
+	}
+	bw.Close()
+
+	var events []LogChunk
+	for {
+		select {
+		case ev := <-jCh:
+			if ev.Type == EventLog {
+				if c, ok := ev.Data.(LogChunk); ok {
+					events = append(events, c)
+				}
+			}
+		default:
+			goto doneJSONL
+		}
+	}
+doneJSONL:
+	if len(events) != 1 {
+		t.Fatalf("expected exactly 1 EventLog for single JSONL burst flush, got %d", len(events))
+	}
+	ev := events[0]
+	if len(ev.Text) > maxLogChunkBytes || !utf8.ValidString(ev.Text) {
+		t.Fatalf("JSONL burst chunk out of bounds or invalid UTF-8: len=%d", len(ev.Text))
+	}
+	if ev.Offset <= 0 || ev.Offset+int64(len(ev.Text)) != ev.Size || ev.Size != int64(len(jsonlBurst)) {
+		t.Fatalf("JSONL burst offset mismatch: offset=%d len=%d size=%d want=%d", ev.Offset, len(ev.Text), ev.Size, len(jsonlBurst))
+	}
+	if ev.Format != LogFormatJSONL || ev.CurrentActivity != "Completed" || len(ev.UpdatedSteps) < 2 {
+		t.Fatalf("expected JSONL metadata and updated steps preserved on single tail event, got format=%q activity=%q steps=%d", ev.Format, ev.CurrentActivity, len(ev.UpdatedSteps))
+	}
+}

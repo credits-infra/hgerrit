@@ -883,6 +883,14 @@ func TestStreamStateMachineAndRerunLogTruncationBehavior(t *testing.T) {
 		t.Fatal("missing stream state-machine markers in embedded index.html")
 	}
 	smBlock := html[bIdx+len(beginMarker) : eIdx]
+	const hyBeginMarker = "async function hydrateRunStream("
+	const hyEndMarker = "async function loadRawLog("
+	hbIdx := strings.Index(html, hyBeginMarker)
+	heIdx := strings.Index(html, hyEndMarker)
+	if hbIdx < 0 || heIdx <= hbIdx {
+		t.Fatal("missing hydrateRunStream function in embedded index.html")
+	}
+	hydrateBlock := html[hbIdx:heIdx]
 	for _, want := range []string{"ignoreBOM: true", "rawOverlapMatches", "applyLogChunkToStream", "applyHydrateSnapshotToStream", "resetRunStreamEpisode"} {
 		if !strings.Contains(smBlock, want) {
 			t.Fatalf("extracted stream state-machine block missing %q", want)
@@ -1036,6 +1044,122 @@ const runStreams = new Map();
   applyLogChunkToStream(s2, { offset: 0, size: 4, text: 'new\n', format: 'plain' }, 'k9');
   assert.ok(s2.rawVersion > prevVer);
 }
+
+// 9. Terminal catch-up resets retry exhaustion and retries across hadError until caught up or exhausted
+{
+  const s = getOrCreateRunStream('k10');
+  s.hydrated = true;
+  s.hydrating = false;
+  s.hydrateRetries = MAX_HYDRATE_RETRIES;
+  applyHydrateSnapshotToStream(s, { log: 'part1\n', log_offset: 0, size: 6, format: 'plain' });
+  applyLogChunkToStream(s, { offset: 100, size: 110, text: 'final\n', format: 'plain' }, 'k10');
+  assert.equal(s.needsHydrate, true);
+  assert.equal(markStreamForTerminalCatchup(s), true);
+  assert.equal(s.pendingTerminalCatchup, true);
+  assert.equal(s.hydrateRetries, 0);
+  // Fresh terminal fetch fails -> still retries up to MAX_HYDRATE_RETRIES while keeping needsHydrate=true
+  assert.equal(shouldScheduleHydrateRetry(s, true, 0), true);
+  s.hydrateRetries += 1;
+  assert.equal(s.needsHydrate, true);
+  assert.equal(shouldScheduleHydrateRetry(s, true, 0), true);
+  // Already-hydrating terminal catch-up defers and still retries if the in-flight request rejects
+  s.hydrating = true;
+  s.hydrateRetries = MAX_HYDRATE_RETRIES;
+  assert.equal(markStreamForTerminalCatchup(s), false);
+  assert.equal(s.needsHydrate, true);
+  assert.equal(s.pendingTerminalCatchup, true);
+  assert.equal(s.hydrateRetries, 0);
+  s.hydrating = false;
+  assert.equal(shouldScheduleHydrateRetry(s, true, 0), true);
+  // Exhausting retries stops scheduling and surfaces the incomplete-tail notice
+  s.hydrateRetries = MAX_HYDRATE_RETRIES;
+  assert.equal(shouldScheduleHydrateRetry(s, true, 0), false);
+  assert.ok(formatStreamRawDisplay(s).endsWith(RAW_LOG_INCOMPLETE_NOTICE));
+  // Successful catch-up clears needsHydrate, pendingTerminalCatchup, retries, and incomplete notice
+  applyHydrateSnapshotToStream(s, { log: 'full-final\n', log_offset: 99, size: 110, truncated: true, format: 'plain' });
+  assert.equal(s.needsHydrate, false);
+  assert.equal(s.pendingTerminalCatchup, false);
+  assert.equal(s.hydrateRetries, 0);
+  assert.equal(formatStreamRawDisplay(s).includes(RAW_LOG_INCOMPLETE_NOTICE), false);
+}
+
+// 10. End-to-end hydrateRunStream: stale-success -> reject -> backoff retry -> catch-up & exhaustion notice
+(async () => {
+  const savedSetTimeout = global.setTimeout;
+  const savedClearTimeout = global.clearTimeout;
+  const timers = [];
+  let nextTimerId = 1;
+  global.setTimeout = (fn) => { const id = nextTimerId++; timers.push({ id, fn }); return id; };
+  global.clearTimeout = (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); };
+  const apiBase = () => '/api';
+  const document = { querySelector: () => null };
+  const expandedRuns = new Set();
+  const CSS = { escape: (x) => x };
+  const renderRunDrawer = () => {};
+  const updateRunCardFromStream = () => {};
+  let fetchPlan = [];
+  let fetchCalls = 0;
+  const fetchJSON = async () => {
+    fetchCalls += 1;
+    const step = fetchPlan.shift();
+    if (!step) throw new Error('unexpected fetch');
+    if (step.err) throw step.err;
+    return step.data;
+  };
+  const flushMicrotasks = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+  ` + hydrateBlock + `
+  try {
+    // (a) Deferred terminal catch-up -> stale snapshot -> reject -> timer retry -> recovers tail
+    const s = getOrCreateRunStream('k11');
+    applyLogChunkToStream(s, { offset: 0, size: 5, text: 'head\n', format: 'plain' }, 'k11');
+    applyLogChunkToStream(s, { offset: 100, size: 110, text: 'tail\n', format: 'plain' }, 'k11');
+    fetchPlan = [
+      { data: { log: 'mid\n', log_offset: 0, size: 50, format: 'plain' } },
+      { err: new Error('transient 500') },
+      { data: { log: 'final-tail\n', log_offset: 99, size: 110, truncated: true, format: 'plain' } },
+    ];
+    hydrateRunStream(1, 'a', 'k11');
+    assert.equal(markStreamForTerminalCatchup(s), false);
+    await flushMicrotasks();
+    // Stale success triggered immediate retry #2 which rejected -> needsHydrate stays true and timer is armed
+    assert.equal(fetchCalls, 2);
+    assert.equal(s.needsHydrate, true);
+    assert.equal(timers.length, 1);
+    timers.shift().fn();
+    await flushMicrotasks();
+    assert.equal(fetchCalls, 3);
+    assert.equal(s.needsHydrate, false);
+    assert.equal(s.pendingTerminalCatchup, false);
+    assert.equal(s.rawBytes, 110);
+    assert.equal(formatStreamRawDisplay(s).includes(RAW_LOG_INCOMPLETE_NOTICE), false);
+
+    // (b) Stale success followed by repeated rejections exhausts retries and displays incomplete notice
+    const s2 = getOrCreateRunStream('k12');
+    fetchCalls = 0;
+    applyLogChunkToStream(s2, { offset: 0, size: 5, text: 'head\n', format: 'plain' }, 'k12');
+    applyLogChunkToStream(s2, { offset: 100, size: 110, text: 'tail\n', format: 'plain' }, 'k12');
+    fetchPlan = [
+      { data: { log: 'mid\n', log_offset: 0, size: 50, format: 'plain' } },
+      { err: new Error('fail 1') },
+      { err: new Error('fail 2') },
+      { err: new Error('fail 3') },
+    ];
+    hydrateRunStream(1, 'a', 'k12');
+    assert.equal(markStreamForTerminalCatchup(s2), false);
+    await flushMicrotasks();
+    while (timers.length > 0) {
+      timers.shift().fn();
+      await flushMicrotasks();
+    }
+    assert.equal(fetchCalls, 4);
+    assert.equal(s2.needsHydrate, true);
+    assert.equal(s2.hydrateRetries, MAX_HYDRATE_RETRIES);
+    assert.ok(formatStreamRawDisplay(s2).endsWith(RAW_LOG_INCOMPLETE_NOTICE));
+  } finally {
+    global.setTimeout = savedSetTimeout;
+    global.clearTimeout = savedClearTimeout;
+  }
+})().catch((err) => { console.error(err); process.exit(1); });
 `
 		cmd := exec.Command(nodePath, "-e", jsTest)
 		out, err := cmd.CombinedOutput()

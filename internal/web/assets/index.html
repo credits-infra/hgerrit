@@ -821,7 +821,9 @@
       const RAW_LOG_MAX_BYTES = 256 * 1024;
       const RAW_LOG_TRIM_TRIGGER_BYTES = 320 * 1024;
       const RAW_LOG_TRUNC_NOTICE = '...[earlier output truncated — showing last 256 KB]\n';
+      const RAW_LOG_INCOMPLETE_NOTICE = '\n...[log tail incomplete — refresh to reload]';
       const MAX_HYDRATE_RETRIES = 3;
+      const HYDRATE_ERROR_RETRY_MS = 250;
       let nextRawVersion = 1;
       const utf8Encoder = new TextEncoder();
       const utf8Decoder = new TextDecoder('utf-8', { ignoreBOM: true });
@@ -859,10 +861,21 @@
         return true;
       }
       function formatStreamRawDisplay(stream, emptyText = '(empty log)') {
+        let out;
         if (!stream.rawText) {
-          return stream.rawTruncated ? RAW_LOG_TRUNC_NOTICE : emptyText;
+          out = stream.rawTruncated ? RAW_LOG_TRUNC_NOTICE : emptyText;
+        } else {
+          out = stream.rawTruncated ? RAW_LOG_TRUNC_NOTICE + stream.rawText : stream.rawText;
         }
-        return stream.rawTruncated ? RAW_LOG_TRUNC_NOTICE + stream.rawText : stream.rawText;
+        if (
+          stream.needsHydrate &&
+          !stream.hydrating &&
+          stream.hydrateRetries >= MAX_HYDRATE_RETRIES &&
+          stream.rawBytes < stream.lastSSEBytes
+        ) {
+          out += RAW_LOG_INCOMPLETE_NOTICE;
+        }
+        return out;
       }
       function rawOverlapMatches(stream, offset, size, textChunk) {
         const overlapStart = Math.max(offset, stream.rawStartBytes);
@@ -899,7 +912,9 @@
             lastSSEBytes: 0,
             hasRawData: false,
             needsHydrate: false,
+            pendingTerminalCatchup: false,
             hydrateRetries: 0,
+            hydrateRetryTimer: null,
             episode: 0,
             hydrated: false,
             hydrating: false
@@ -909,7 +924,15 @@
         return s;
       }
 
+      function clearHydrateRetryTimer(stream) {
+        if (stream && stream.hydrateRetryTimer) {
+          clearTimeout(stream.hydrateRetryTimer);
+          stream.hydrateRetryTimer = null;
+        }
+      }
+
       function resetRunStreamEpisode(stream, key) {
+        clearHydrateRetryTimer(stream);
         stream.format = 'plain';
         stream.currentActivity = '';
         stream.stepCount = 0;
@@ -923,6 +946,7 @@
         stream.lastSSEBytes = 0;
         stream.hasRawData = false;
         stream.needsHydrate = false;
+        stream.pendingTerminalCatchup = false;
         stream.hydrateRetries = 0;
         stream.hydrated = false;
         stream.hydrating = false;
@@ -1053,7 +1077,9 @@
           rawChanged = true;
           if (snapBytes >= stream.lastSSEBytes) {
             stream.needsHydrate = false;
+            stream.pendingTerminalCatchup = false;
             stream.hydrateRetries = 0;
+            clearHydrateRetryTimer(stream);
           }
         } else if (stream.rawStartBytes > 0 && !stream.rawTruncated && snapStart < stream.rawStartBytes && snapBytes >= stream.rawStartBytes) {
           stream.rawText = logText + sliceUtf8Tail(stream.rawText, snapBytes - stream.rawStartBytes);
@@ -1062,11 +1088,15 @@
           rawChanged = true;
           if (stream.rawBytes >= stream.lastSSEBytes) {
             stream.needsHydrate = false;
+            stream.pendingTerminalCatchup = false;
             stream.hydrateRetries = 0;
+            clearHydrateRetryTimer(stream);
           }
         } else if (stream.rawTruncated && stream.rawBytes >= stream.lastSSEBytes) {
           stream.needsHydrate = false;
+          stream.pendingTerminalCatchup = false;
           stream.hydrateRetries = 0;
+          clearHydrateRetryTimer(stream);
         }
         if (rawChanged) {
           trimStreamRawTail(stream);
@@ -1106,6 +1136,23 @@
         }
         return { snapBytes, snapshotIsFresher };
       }
+      function shouldScheduleHydrateRetry(stream, hadError, snapBytes) {
+        if (!stream || !stream.needsHydrate) return false;
+        if (stream.hydrateRetries >= MAX_HYDRATE_RETRIES) return false;
+        if (hadError) return stream.rawBytes < stream.lastSSEBytes || stream.pendingTerminalCatchup;
+        return snapBytes < stream.lastSSEBytes;
+      }
+
+      function markStreamForTerminalCatchup(stream) {
+        if (!stream) return false;
+        if (!stream.needsHydrate && stream.rawBytes >= stream.lastSSEBytes) return false;
+        stream.needsHydrate = true;
+        stream.pendingTerminalCatchup = true;
+        stream.hydrateRetries = 0;
+        clearHydrateRetryTimer(stream);
+        return !stream.hydrating;
+      }
+
       // END_STREAM_STATE_MACHINE
 
       const announcer = document.createElement('div');
@@ -1692,6 +1739,7 @@
       async function hydrateRunStream(psNum, actor, key) {
         const stream = getOrCreateRunStream(key);
         if (stream.hydrating) return;
+        clearHydrateRetryTimer(stream);
         const reqEpisode = stream.episode;
         let hadError = false;
         let snapBytes = 0;
@@ -1719,10 +1767,27 @@
         } finally {
           if (stream.episode === reqEpisode) {
             stream.hydrating = false;
-            if (!hadError && runStreams.get(key) === stream && stream.needsHydrate && snapBytes < stream.lastSSEBytes && stream.hydrateRetries < MAX_HYDRATE_RETRIES) {
+            if (runStreams.get(key) === stream && shouldScheduleHydrateRetry(stream, hadError, snapBytes)) {
               stream.hydrateRetries += 1;
-              stream.needsHydrate = false;
-              hydrateRunStream(psNum, actor, key);
+              if (hadError) {
+                const delayMs = HYDRATE_ERROR_RETRY_MS * stream.hydrateRetries;
+                stream.hydrateRetryTimer = setTimeout(() => {
+                  stream.hydrateRetryTimer = null;
+                  if (runStreams.get(key) === stream && stream.episode === reqEpisode && !stream.hydrating) {
+                    hydrateRunStream(psNum, actor, key);
+                  }
+                }, delayMs);
+              } else {
+                hydrateRunStream(psNum, actor, key);
+              }
+            } else if (
+              runStreams.get(key) === stream &&
+              stream.needsHydrate &&
+              stream.rawBytes < stream.lastSSEBytes &&
+              stream.hydrateRetries >= MAX_HYDRATE_RETRIES
+            ) {
+              stream.rawVersion = nextRawVersion++;
+              updateRunCardFromStream(key, null);
             }
           }
         }
@@ -2102,13 +2167,19 @@
             const ev = ge.event || {};
             if (evType === 'run_status') {
               const st = String(ev.data?.status || '').toUpperCase();
+              const k = `${ge.repo_id}:${ev.change_id}:${ev.patchset}:${ev.actor}`;
               if (st === 'QUEUED' || st === 'RUNNING') {
-                const k = `${ge.repo_id}:${ev.change_id}:${ev.patchset}:${ev.actor}`;
+                clearHydrateRetryTimer(runStreams.get(k));
                 runStreams.delete(k);
                 runViewModes.delete(k);
                 const stepPrefix = `${k}::`;
                 for (const sk of [...expandedSteps]) {
                   if (sk.startsWith(stepPrefix)) expandedSteps.delete(sk);
+                }
+              } else if (ge.repo_id === activeRepoID && ev.change_id === activeChangeID) {
+                const stream = runStreams.get(k);
+                if (markStreamForTerminalCatchup(stream)) {
+                  hydrateRunStream(ev.patchset, ev.actor, k);
                 }
               }
             }
@@ -2130,6 +2201,7 @@
         document.getElementById('status-banner').classList.remove('show');
         ++detailRequestSeq;
         ++diffRequestSeq;
+        for (const s of runStreams.values()) clearHydrateRetryTimer(s);
         runStreams.clear();
         expandedRuns.clear();
         expandedSteps.clear();
