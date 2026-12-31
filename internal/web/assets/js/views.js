@@ -10,6 +10,7 @@ import {
   stateTagClass,
   writeHeaders
 } from './api.js';
+import { renderMarkdownElement } from './markdown.js';
 import { state } from './state.js';
 
 // Client-side search filter supporting status:, repo:, is:open, is:closed, actor:, and fuzzy text.
@@ -185,28 +186,99 @@ export function renderVotes(detail, onReloadDetail) {
   });
 }
 
-function renderTriageNote(t) {
-  if (!t.triage_decision) return '';
-  const evidence = t.triage_evidence ? `(Evidence: ${escapeHTML(t.triage_evidence)})` : '';
-  return `<div class="thread-triage-note">Triage: <strong>${escapeHTML(t.triage_decision)}</strong> ${escapeHTML(t.triage_rationale)} ${evidence}</div>`;
+function splitTriageRationale(rationale) {
+  const raw = String(rationale || '');
+  const idx = raw.indexOf('\nFix:');
+  if (idx < 0) return { reason: raw.trim(), fix: '' };
+  return {
+    reason: raw.slice(0, idx).trim(),
+    fix: raw.slice(idx + 5).trim()
+  };
 }
 
-function renderThreadCard(t, isResolved) {
-  const repliesHTML = (t.replies || []).map((rep) => `
-    <div class="reply-box">
-      <strong>${escapeHTML(rep.author)}</strong> (${escapeHTML(rep.role)}): ${escapeHTML(rep.body)}
-      ${rep.counterexample ? `<div class="mono text-error">Counterexample: ${escapeHTML(rep.counterexample)}</div>` : ''}
-    </div>
-  `).join('');
-  return `<article class="thread-item ${isResolved ? 'resolved' : 'unresolved'}">
-    <div class="thread-head">
-      <span class="mono">PS${t.ps_num} · ${escapeHTML(t.file_path)}:${t.line} · by ${escapeHTML(t.author)}</span>
-      <span class="tag">${escapeHTML(t.status)}</span>
-    </div>
-    <div>${escapeHTML(t.body)}</div>
-    ${renderTriageNote(t)}
-    ${repliesHTML}
-  </article>`;
+function createTriageElement(t) {
+  if (!t.triage_decision) return null;
+  const box = document.createElement('div');
+  box.className = 'thread-triage-box';
+
+  const header = document.createElement('div');
+  header.className = 'thread-triage-head';
+  const label = document.createElement('span');
+  label.textContent = 'Triage';
+  const decision = document.createElement('span');
+  decision.className = t.triage_decision === 'ACCEPT'
+    ? 'tag tag-success'
+    : t.triage_decision === 'DISPUTE'
+      ? 'tag tag-warning'
+      : 'tag';
+  decision.textContent = t.triage_decision;
+  header.append(label, decision);
+  box.appendChild(header);
+
+  const { reason, fix } = splitTriageRationale(t.triage_rationale);
+  if (reason) {
+    box.appendChild(renderMarkdownElement(reason, 'thread-triage-reason'));
+  }
+  if (fix) {
+    const fixRow = document.createElement('div');
+    fixRow.className = 'thread-triage-fix';
+    const fixLabel = document.createElement('strong');
+    fixLabel.textContent = 'Fix: ';
+    fixRow.appendChild(fixLabel);
+    fixRow.appendChild(renderMarkdownElement(fix));
+    box.appendChild(fixRow);
+  }
+  if (t.triage_evidence) {
+    const ev = document.createElement('div');
+    ev.className = 'thread-triage-evidence mono';
+    ev.textContent = `Evidence: ${t.triage_evidence}`;
+    box.appendChild(ev);
+  }
+  return box;
+}
+
+function createThreadCardElement(t, isResolved) {
+  const article = document.createElement('article');
+  article.className = `thread-item ${isResolved ? 'resolved' : 'unresolved'}`;
+
+  const head = document.createElement('div');
+  head.className = 'thread-head';
+  const meta = document.createElement('span');
+  meta.className = 'mono';
+  meta.textContent = `PS${t.ps_num} · ${t.file_path}:${t.line} · by ${t.author}`;
+  const statusTag = document.createElement('span');
+  statusTag.className = isResolved ? 'tag tag-success' : 'tag tag-warning';
+  statusTag.textContent = t.status;
+  head.append(meta, statusTag);
+  article.appendChild(head);
+
+  article.appendChild(renderMarkdownElement(t.body));
+
+  const triageEl = createTriageElement(t);
+  if (triageEl) article.appendChild(triageEl);
+
+  for (const rep of (t.replies || [])) {
+    const replyBox = document.createElement('div');
+    replyBox.className = 'reply-box';
+    const replyHead = document.createElement('div');
+    replyHead.className = 'reply-head';
+    const author = document.createElement('strong');
+    author.textContent = rep.author;
+    const role = document.createElement('span');
+    role.className = 'muted';
+    role.textContent = ` (${rep.role})`;
+    replyHead.append(author, role);
+    replyBox.appendChild(replyHead);
+    replyBox.appendChild(renderMarkdownElement(rep.body));
+    if (rep.counterexample) {
+      const ce = document.createElement('div');
+      ce.className = 'mono text-error mt-sm';
+      ce.textContent = `Counterexample: ${rep.counterexample}`;
+      replyBox.appendChild(ce);
+    }
+    article.appendChild(replyBox);
+  }
+  return article;
 }
 
 export function renderThreads(detail) {
@@ -224,11 +296,16 @@ export function renderThreads(detail) {
     }
   }
 
-  unresolvedEl.innerHTML = unresolved.length
-    ? unresolved.map((t) => renderThreadCard(t, false)).join('')
-    : '<div class="muted">No unresolved threads.</div>';
+  if (unresolved.length) {
+    unresolvedEl.replaceChildren(...unresolved.map((t) => createThreadCardElement(t, false)));
+  } else {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'No unresolved threads.';
+    unresolvedEl.replaceChildren(empty);
+  }
   resolvedSummary.textContent = `Resolved Threads (${resolved.length})`;
-  resolvedEl.innerHTML = resolved.map((t) => renderThreadCard(t, true)).join('');
+  resolvedEl.replaceChildren(...resolved.map((t) => createThreadCardElement(t, true)));
 }
 
 export function setupOverrideDialog(announcer, onReloadDetail) {

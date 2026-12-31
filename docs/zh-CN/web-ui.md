@@ -31,7 +31,7 @@
 | --- | --- | --- |
 | `/api/changes` | `GET` | 返回所有已知仓库的 Change 汇总列表（将 `NEEDS_HUMAN` 置顶排序，其余按更新时间倒序排列） |
 | `/api/events` | `GET` | 建立全局 SSE 长连接，使用包含 `repo_id`、`repo_name` 与 `event` 的 `GlobalEvent` 推送跨仓库动态 |
-| `/api/repos/{repo_id}/changes/{id}` | `GET` | 返回指定仓库的 Change 详情、仓库标识与实时监听状态 |
+| `/api/repos/{repo_id}/changes/{id}` | `GET` | 返回指定仓库的 Change 详情、仓库标识、实时监听状态以及 `can_write`（当前请求是否持有有效会话 Token） |
 | `/api/repos/{repo_id}/changes/{id}/diff` | `GET` | 支持 `from` 与 `to` 参数；传 `stats_only=1` 时只返回文件列表与行数统计，传 `file=<path>` 时按需返回单个文件的 Diff |
 | `/api/repos/{repo_id}/changes/{id}/logs/{ps}/{actor}` | `GET` | 返回指定 Patchset 与 Actor 的执行日志（`log` 为最多最后 256 KiB 的净化 UTF-8 尾部区间 `[log_offset, size)`，`log_offset` 为起始字节偏移，`size` 为完整净化 UTF-8 字节长度并与 SSE `LogChunk` 偏移一致，`truncated` 标示是否已裁剪早期输出，另含 `exists`）及结构化解析结果（`format`、`current_activity`、`step_count`、`steps`）。实时 SSE `LogChunk` 每个 100 ms 窗口最多推送 1 条且仅保留末尾 256 KiB，客户端检测到偏移间隙（`offset > 已收字节`）时通过本接口补齐 |
 | `/api/repos/{repo_id}/changes/{id}/override` | `POST` | 校验身份后执行 `Human-Override`（`+1` 或 `-1`） |
@@ -39,15 +39,15 @@
 
 ## 页面结构与交互行为
 
-前端页面与离线 `diff2html` 资源通过 Go `//go:embed` 直接打包进 `hgerrit` 二进制文件中，运行时完全离线工作，不加载外部 CDN：
+前端页面、ES 模块与 `diff2html` 资源通过 Go `//go:embed` 直接打包进 `hgerrit` 二进制文件中。字体从 Google Fonts 加载 `Google Sans Flex` 与 `Noto Sans SC`（测试中统一通过白名单放行 `fonts.googleapis.com` 与 `fonts.gstatic.com`），并保留系统字体回退以确保离线可用。界面采用 Material Design 3 Expressive 语义令牌，自动跟随 `prefers-color-scheme: dark` 切换浅/深色主题：
 
 - **多仓库汇总首页（`#/`）**：以类似 Gerrit 的扁平表格展示 `Subject / ID`、`Repo`、`Status`、`PS`、`V`、`CR` 和 `Updated` 字段，并把等待人工处理的 `NEEDS_HUMAN` 条目置顶高亮；在窄屏设备下自动切换为带字段标签的垂直卡片布局。
 - **搜索过滤与快捷筛选**：右上角搜索框在浏览器内存中支持 `status:`、`repo:`、`is:open`、`is:closed`、`actor:` 语法以及自由关键词模糊匹配；下方配有 `Needs Human`、`Active` 和 `All` 三个快捷筛选按钮。
 - **跨仓库状态告警横幅**：浏览某个仓库详情时，界面仍然通过 `/api/events` 保持全局事件连接；如果其他仓库进入了 `NEEDS_HUMAN` 状态，页面顶部会弹出不打断当前阅读的提示横幅与快速跳转链接。
-- **详情页 Patchset 切换与投票矩阵**：支持在 `Base` 与任意 `PS<N>` 之间切换对比；顶部展示 `Verified`、`Code-Review` 与 `Human-Override` 三类投票结果，并提供跳过卡住 Reviewer 的操作按钮以及返回多仓库首页入口。
+- **详情页应用栏、标题区与全宽排布**：顶部 `sticky` 应用栏仅保留导航、`From`/`To` Patchset 对比与 `Refresh` 操作，避免长标题撑高顶栏；正文顶部设有独立的 Change Header 展示元数据徽章与全宽标题，下方按全宽上下排布 `Votes Matrix`（`Verified`、`Code-Review`、`Human-Override`，`Skip` 按钮仅在 `can_write` 为 `true` 时显示）与 `Execution & Logs`。
 - **按需加载与响应式 Diff**：打开详情页或切换 Patchset 时，前端先请求 `stats_only=1` 仅加载文件变更列表与加减行数统计，避免超大 Diff 在页面初始化时阻塞渲染。你可以在文件列表中点击“View Diff”按需拉取并用 `diff2html` 渲染单个文件，或手动点击“Load All Diffs”查看全量差异；桌面端支持在 `Unified` 与 `Side-by-Side` 视图间切换，宽度不超过 `960 px` 的移动端与窄屏容器自动切换为 `Unified` 模式，并在各文件容器内保留横向滚动与长路径换行。
-- **执行日志显示规则**：日志区默认只展示 `verified` 与 `driver: "exec"` 外部子进程，隐藏不产生进程日志的 `driver: "subagent"` 卡片（其投票状态仍保留在上方 Votes Matrix 中）。每张运行卡片默认折叠，仅展示一行 GitHub Actions 风格的实时摘要栏（运行中显示 `Current running: ...`，结束后显示 `Last activity: ...` 与步骤计数）；点击右上角 **Expand** 按钮后可展开流式更新的 `Steps` 折叠列表，或切换为 `Raw Log` 原始日志视图（`verified` 成功运行会折叠为单行摘要）。为控制浏览器内存，`Raw Log` 仅保留最后 256 KiB 内容（超过 320 KiB 时按 UTF-8 字符边界裁剪），丢弃早期输出时顶部显示截断提示。
-- **行级讨论与人工确认栏**：未解决的 Thread（`OPEN`、`DISPUTED`）默认展开，已处理的 Thread（`RESOLVED`、`WONTFIX`）默认折叠；页面底部的人工操作栏要求填写 `description` 说明，并通过浏览器原生 `<dialog>` 弹窗二次确认后携带 Cookie 提交。
+- **执行日志显示规则**：日志区默认只展示 `verified` 与 `driver: "exec"` 外部子进程，隐藏不产生进程日志的 `driver: "subagent"` 卡片（其投票状态仍保留在上方 Votes Matrix 中）。每张运行卡片默认折叠，仅展示一行 GitHub Actions 风格的实时摘要栏（运行中显示 `Current running: ...`，结束后显示 `Last activity: ...` 与步骤计数）；点击右上角 **Expand** 按钮后可展开流式更新且限高内部滚动的 `Steps` 折叠列表，或切换为 `Raw Log` 原始日志视图（`verified` 成功运行会折叠为单行摘要）。为控制浏览器内存，`Raw Log` 仅保留最后 256 KiB 内容（超过 320 KiB 时按 UTF-8 字符边界裁剪），丢弃早期输出时顶部显示截断提示。
+- **行级讨论与按权限显示的人工操作栏**：未解决的 Thread（`OPEN`、`DISPUTED`）默认展开，已处理的 Thread（`RESOLVED`、`WONTFIX`）默认折叠；Thread 正文、回复与 Triage 理由使用纯 DOM 节点构建的安全轻量 Markdown 渲染（仅用 `createElement`/`textContent`，不使用 `innerHTML`），并将 `Fix:` 指令拆分为独立区块。底部 `Human-Override` 固定栏（需填写 `description` 并经原生 `<dialog>` 确认）与 `Skip` 按钮仅在持有有效会话（`can_write: true`，例如通过 `hgerrit ui` 打开）时显示；默认无 Token 只读访问时自动隐藏。
 
 ## 边界与限制
 

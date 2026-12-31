@@ -683,12 +683,94 @@ details > summary {
 .mono { font-family: var(--font-code); }
 .reply-box {
   margin-top: 12px;
-  padding: 10px 14px;
+  padding: 12px 16px;
   border-radius: var(--md-sys-shape-sm);
   background: var(--md-sys-color-surface-container);
   border-left: 3px solid var(--md-sys-color-outline-variant);
   font-size: 13px;
   line-height: 1.6;
+}
+.reply-head {
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+/* Structured safe Markdown inside review threads. */
+.md-body {
+  display: grid;
+  gap: 8px;
+  max-width: 86ch;
+  color: var(--md-sys-color-on-surface);
+  overflow-wrap: anywhere;
+}
+.md-paragraph {
+  margin: 0;
+}
+.md-list {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 4px;
+}
+.md-inline-code {
+  font-family: var(--font-code);
+  font-size: 0.9em;
+  padding: 1px 5px;
+  border-radius: var(--md-sys-shape-xs);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+}
+.md-code-block {
+  margin: 2px 0;
+  padding: 10px 14px;
+  border-radius: var(--md-sys-shape-sm);
+  background: var(--md-sys-color-code-surface);
+  color: var(--md-sys-color-on-code-surface);
+  font-family: var(--font-code);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  max-width: 100%;
+  white-space: pre;
+}
+.thread-triage-box {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: var(--md-sys-shape-sm);
+  background: var(--md-sys-color-surface-container);
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.thread-triage-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.thread-triage-reason {
+  color: var(--md-sys-color-on-surface-variant);
+}
+.thread-triage-fix {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  flex-wrap: wrap;
+  color: var(--md-sys-color-on-surface);
+}
+.thread-triage-fix .md-body {
+  display: inline;
+  max-width: none;
+}
+.thread-triage-fix .md-paragraph {
+  display: inline;
+}
+.thread-triage-evidence {
+  font-size: 12px;
+  color: var(--md-sys-color-on-surface-variant);
+  overflow-wrap: anywhere;
 }
 
 /* Human-Override bar (shown only on authenticated sessions). */
@@ -802,11 +884,6 @@ dialog::backdrop {
 }
 .change-id-inline {
   margin-left: 6px;
-}
-.thread-triage-note {
-  margin-top: 10px;
-  font-size: 12px;
-  color: var(--md-sys-color-on-surface-variant);
 }
 .status-note {
   font-size: 12px;
