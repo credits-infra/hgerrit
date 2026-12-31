@@ -177,6 +177,7 @@ func (s *Server) handleDaemonGetChange(w http.ResponseWriter, r *http.Request, r
 		"repo_name": re.RepoName,
 		"watch":     true,
 		"mode":      "daemon",
+		"can_write": s.validateToken(r),
 	})
 }
 

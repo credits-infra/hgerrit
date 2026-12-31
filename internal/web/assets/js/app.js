@@ -33,9 +33,10 @@ document.body.appendChild(announcer);
 async function loadHomeChanges() {
   const data = await fetchJSON('/api/changes');
   state.aggregatedChanges = data.changes || [];
+  state.canWrite = false;
   document.getElementById('page-title').textContent = 'Changes';
   document.getElementById('mode-badge').textContent = 'DAEMON · MULTI-REPO';
-  setViewMode(false);
+  setViewMode(false, false);
   renderChangesTable();
 }
 
@@ -43,9 +44,11 @@ async function loadDetail(reloadDiff = false) {
   const reqSeq = ++state.detailRequestSeq;
   const reqRepo = state.activeRepoID;
   const reqChange = state.activeChangeID;
-  setViewMode(true);
+  setViewMode(true, state.canWrite);
   const payload = await fetchJSON(apiBase());
   if (reqSeq !== state.detailRequestSeq || reqRepo !== state.activeRepoID || reqChange !== state.activeChangeID) return;
+  state.canWrite = Boolean(payload.can_write);
+  setViewMode(true, state.canWrite);
   const detail = payload.detail;
   renderDetailHeader(detail, payload);
   renderVotes(detail, loadDetail);
@@ -143,10 +146,14 @@ async function navigate() {
   state.runViewModes.clear();
   const route = parseHashRoute();
   if (route) {
+    if (route.repoID !== state.activeRepoID || route.changeID !== state.activeChangeID) {
+      state.canWrite = false;
+    }
     state.activeRepoID = route.repoID;
     state.activeChangeID = route.changeID;
     await loadDetail(true);
   } else {
+    state.canWrite = false;
     state.activeRepoID = '';
     state.activeChangeID = '';
     state.lastHeaderChangeKey = '';

@@ -155,13 +155,16 @@ export function renderVotes(detail, onReloadDetail) {
   for (const r of runs) {
     const hasReviewVote = votes.some((v) => v.ps_num === r.ps_num && v.actor === r.actor && v.axis === 'Code-Review');
     if (r.ps_num === currentPS && r.driver !== 'verified' && !r.skipped && r.status !== 'DONE' && !hasReviewVote) {
+      const skipAction = state.canWrite
+        ? `<button type="button" class="btn btn-sm skip-btn" data-actor="${escapeHTML(r.actor)}">Skip</button>`
+        : '';
       rows.push(`<tr>
         <td class="mono">PS${r.ps_num}</td>
         <td class="mono">${escapeHTML(r.actor)}</td>
         <td>Code-Review</td>
         <td><span class="tag">${escapeHTML(r.status)}</span></td>
         <td>Awaiting vote</td>
-        <td><button type="button" class="btn btn-sm skip-btn" data-actor="${escapeHTML(r.actor)}">Skip</button></td>
+        <td>${skipAction}</td>
       </tr>`);
     }
   }

@@ -35,9 +35,9 @@ body {
   line-height: 22px;
   color: var(--color-text);
   background: var(--color-surface-layout);
-  padding-bottom: 128px;
+  padding-bottom: 32px;
 }
-body.home-mode { padding-bottom: 32px; }
+body.has-override-bar { padding-bottom: 128px; }
 
 .topbar {
   position: sticky;

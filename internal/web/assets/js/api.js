@@ -70,13 +70,15 @@ export function parseHashRoute() {
   return null;
 }
 
-export function setViewMode(isDetail) {
+export function setViewMode(isDetail, canWrite = false) {
+  const showOverride = isDetail && Boolean(canWrite);
   document.body.classList.toggle('home-mode', !isDetail);
+  document.body.classList.toggle('has-override-bar', showOverride);
   document.getElementById('home-view').hidden = isDetail;
   document.getElementById('home-controls').hidden = isDetail;
   document.getElementById('detail-view').hidden = !isDetail;
   document.getElementById('detail-controls').hidden = !isDetail;
-  document.getElementById('override-bar').hidden = !isDetail;
+  document.getElementById('override-bar').hidden = !showOverride;
   document.getElementById('back-home-btn').hidden = !isDetail;
   document.getElementById('change-id-badge').hidden = !isDetail;
   document.getElementById('state-badge').hidden = !isDetail;

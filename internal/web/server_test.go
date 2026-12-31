@@ -307,8 +307,20 @@ func TestDaemonServerTokenFileCookieExchangeAndMultiRepoAPI(t *testing.T) {
 	var detailPayload map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&detailPayload)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || detailPayload["repo_id"] != reA.RepoID || detailPayload["mode"] != "daemon" {
+	if resp.StatusCode != http.StatusOK || detailPayload["repo_id"] != reA.RepoID || detailPayload["mode"] != "daemon" || detailPayload["can_write"] != false {
 		t.Fatalf("unexpected repo change detail: status=%d payload=%+v", resp.StatusCode, detailPayload)
+	}
+	authDetailReq, _ := http.NewRequest(http.MethodGet, baseURL+"/api/repos/"+reA.RepoID+"/changes/"+chA.ID, nil)
+	authDetailReq.AddCookie(sessionCookie)
+	authDetailResp, err := http.DefaultClient.Do(authDetailReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var authDetailPayload map[string]any
+	_ = json.NewDecoder(authDetailResp.Body).Decode(&authDetailPayload)
+	authDetailResp.Body.Close()
+	if authDetailResp.StatusCode != http.StatusOK || authDetailPayload["can_write"] != true {
+		t.Fatalf("expected can_write=true with session cookie, got status=%d payload=%+v", authDetailResp.StatusCode, authDetailPayload)
 	}
 
 	resp, err = http.Get(baseURL + "/api/repos/" + reA.RepoID + "/changes/" + chA.ID + "/diff?from=0&to=1")
