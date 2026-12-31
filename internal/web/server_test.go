@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,11 +63,19 @@ func TestEmbeddedOfflineAssetsAndNoExternalCDN(t *testing.T) {
 		}
 	}
 
-	for _, asset := range []string{"/assets/app.css", "/assets/diff2html.min.css", "/assets/diff2html.min.js"} {
+	for _, asset := range []string{"/assets/app.css", "/assets/js/stream-state.js", "/assets/diff2html.min.css", "/assets/diff2html.min.js"} {
 		body := fetchAssetText(t, baseURL+asset)
-		if asset == "/assets/app.css" && (strings.Contains(body, "http://") || strings.Contains(body, "https://")) {
+		if (asset == "/assets/app.css" || asset == "/assets/js/stream-state.js") && (strings.Contains(body, "http://") || strings.Contains(body, "https://")) {
 			t.Fatalf("%s must not contain external http:// or https:// URLs", asset)
 		}
+	}
+	jsResp, err := http.Get(baseURL + "/assets/js/stream-state.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsResp.Body.Close()
+	if !strings.Contains(jsResp.Header.Get("Content-Type"), "javascript") {
+		t.Fatalf("expected javascript Content-Type for stream-state.js, got %q", jsResp.Header.Get("Content-Type"))
 	}
 }
 
@@ -655,9 +664,11 @@ func TestServeChangeLogReturnsParsedJSONLStepsAndEmbeddedUIHasActivityBar(t *tes
 
 	html := fetchAssetText(t, baseURL+"/")
 	css := fetchAssetText(t, baseURL+"/assets/app.css")
+	smJS := fetchAssetText(t, baseURL+"/assets/js/stream-state.js")
+	combined := html + "\n" + smJS
 	for _, want := range []string{"Current running:", "run-toggle-btn", "run-activity-bar", "step-item", "updated_steps", "snapshotIsFresher", "rawStartBytes", "sliceUtf8Tail"} {
-		if !strings.Contains(html, want) {
-			t.Fatalf("embedded index.html missing expected streaming UI marker %q", want)
+		if !strings.Contains(combined, want) {
+			t.Fatalf("embedded UI assets missing expected streaming UI marker %q", want)
 		}
 	}
 	for _, sel := range []string{".run-list", ".step-list"} {
@@ -861,22 +872,8 @@ func TestStreamStateMachineAndRerunLogTruncationBehavior(t *testing.T) {
 		t.Fatalf("expected sanitized log=%q size=%d, got log=%q size=%d", wantInvalid, len(wantInvalid), snapInvalid.Log, snapInvalid.Size)
 	}
 
-	rootResp, err := http.Get(baseURL + "/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	htmlBytes, _ := io.ReadAll(rootResp.Body)
-	rootResp.Body.Close()
-	html := string(htmlBytes)
-
-	const beginMarker = "// BEGIN_STREAM_STATE_MACHINE"
-	const endMarker = "// END_STREAM_STATE_MACHINE"
-	bIdx := strings.Index(html, beginMarker)
-	eIdx := strings.Index(html, endMarker)
-	if bIdx < 0 || eIdx <= bIdx {
-		t.Fatal("missing stream state-machine markers in embedded index.html")
-	}
-	smBlock := html[bIdx+len(beginMarker) : eIdx]
+	html := fetchAssetText(t, baseURL+"/")
+	smJS := fetchAssetText(t, baseURL+"/assets/js/stream-state.js")
 	const hyBeginMarker = "async function hydrateRunStream("
 	const hyEndMarker = "async function loadRawLog("
 	hbIdx := strings.Index(html, hyBeginMarker)
@@ -886,8 +883,8 @@ func TestStreamStateMachineAndRerunLogTruncationBehavior(t *testing.T) {
 	}
 	hydrateBlock := html[hbIdx:heIdx]
 	for _, want := range []string{"ignoreBOM: true", "rawOverlapMatches", "applyLogChunkToStream", "applyHydrateSnapshotToStream", "resetRunStreamEpisode"} {
-		if !strings.Contains(smBlock, want) {
-			t.Fatalf("extracted stream state-machine block missing %q", want)
+		if !strings.Contains(smJS, want) {
+			t.Fatalf("stream-state.js missing %q", want)
 		}
 	}
 	if !strings.Contains(html, "reconcileRunCardAsRunning") {
@@ -895,10 +892,39 @@ func TestStreamStateMachineAndRerunLogTruncationBehavior(t *testing.T) {
 	}
 
 	if nodePath, err := exec.LookPath("node"); err == nil {
+		smPath := filepath.Join(t.TempDir(), "stream-state.mjs")
+		if err := os.WriteFile(smPath, []byte(smJS), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Use a .mjs temp file with a file:// URL so Node 18+ loads ESM regardless of package.json or cwd.
+		smURL := (&url.URL{Scheme: "file", Path: filepath.ToSlash(smPath)}).String()
+		smURLJSON, err := json.Marshal(smURL)
+		if err != nil {
+			t.Fatal(err)
+		}
 		jsTest := `
-const assert = require('node:assert/strict');
+import assert from 'node:assert/strict';
+import {
+  HYDRATE_ERROR_RETRY_MS,
+  MAX_HYDRATE_RETRIES,
+  RAW_LOG_INCOMPLETE_NOTICE,
+  RAW_LOG_TRIM_TRIGGER_BYTES,
+  RAW_LOG_TRUNC_NOTICE,
+  allocRawVersion,
+  applyHydrateSnapshotToStream,
+  applyLogChunkToStream as applyLogChunkEntry,
+  clearHydrateRetryTimer,
+  formatStreamRawDisplay,
+  getOrCreateRunStream as getOrCreateStreamEntry,
+  markStreamForTerminalCatchup,
+  shouldScheduleHydrateRetry,
+  utf8ByteLen
+} from ` + string(smURLJSON) + `;
 const runStreams = new Map();
-` + smBlock + `
+const expandedSteps = new Set();
+const getOrCreateRunStream = (key) => getOrCreateStreamEntry(runStreams, key);
+const applyLogChunkToStream = (stream, data, key) => applyLogChunkEntry(stream, data, key, expandedSteps);
+` + `
 
 // 1. Hydrated-ahead snapshot followed by older overlapping SSE chunk -> ignored, no dup/reset
 {
@@ -1155,7 +1181,7 @@ const runStreams = new Map();
   }
 })().catch((err) => { console.error(err); process.exit(1); });
 `
-		cmd := exec.Command(nodePath, "-e", jsTest)
+		cmd := exec.Command(nodePath, "--input-type=module", "-e", jsTest)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("node stream state-machine test failed: %v\n%s", err, string(out))
