@@ -39,7 +39,7 @@
 
 ## 页面结构与交互行为
 
-前端页面、ES 模块与 `diff2html` 资源通过 Go `//go:embed` 直接打包进 `hgerrit` 二进制文件中。字体从 Google Fonts 加载 `Google Sans Flex` 与 `Noto Sans SC`（测试中统一通过白名单放行 `fonts.googleapis.com` 与 `fonts.gstatic.com`），并保留系统字体回退以确保离线可用。界面采用 Material Design 3 Expressive 语义令牌，自动跟随 `prefers-color-scheme: dark` 切换浅/深色主题：
+前端页面、ES 模块与 `diff2html` 资源通过 Go `//go:embed` 直接打包进 `hgerrit` 二进制文件中。为避免在受限或离线网络下阻塞首屏渲染，`Google Sans Flex` 与 `Noto Sans SC` 通过 JS 在页面 `load` 后异步注入 Google Fonts（测试通过集中白名单放行 `fonts.googleapis.com` 与 `fonts.gstatic.com`），并设置 `referrerPolicy="no-referrer"` 且保留系统字体回退（注意：联网环境下字体请求仍会向 Google 暴露客户端 IP）。界面采用 Material Design 3 Expressive 语义令牌，自动跟随 `prefers-color-scheme: dark` 切换浅/深色主题：
 
 - **多仓库汇总首页（`#/`）**：以类似 Gerrit 的扁平表格展示 `Subject / ID`、`Repo`、`Status`、`PS`、`V`、`CR` 和 `Updated` 字段，并把等待人工处理的 `NEEDS_HUMAN` 条目置顶高亮；在窄屏设备下自动切换为带字段标签的垂直卡片布局。
 - **搜索过滤与快捷筛选**：右上角搜索框在浏览器内存中支持 `status:`、`repo:`、`is:open`、`is:closed`、`actor:` 语法以及自由关键词模糊匹配；下方配有 `Needs Human`、`Active` 和 `All` 三个快捷筛选按钮。

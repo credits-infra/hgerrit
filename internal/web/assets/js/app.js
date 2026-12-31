@@ -25,6 +25,44 @@ import {
   setupOverrideDialog
 } from './views.js';
 
+const GOOGLE_FONTS_URL = 'https://fonts.googleapis.com/css2?family=Google+Sans+Flex:opsz,wght@1..144,1..1000&family=Noto+Sans+SC:wght@400;500;600;700&display=swap';
+
+function loadOptionalFonts() {
+  if (document.querySelector('link[data-hgerrit-fonts]')) return;
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = GOOGLE_FONTS_URL;
+  link.referrerPolicy = 'no-referrer';
+  link.dataset.hgerritFonts = '1';
+  document.head.appendChild(link);
+}
+
+function clearStatusBanner() {
+  const banner = document.getElementById('status-banner');
+  banner.className = 'banner tag-success';
+  document.getElementById('status-banner-text').textContent = '';
+}
+
+function showAppError(err) {
+  const msg = 'Error: ' + (err?.message || String(err));
+  const banner = document.getElementById('status-banner');
+  banner.className = 'banner tag-error show';
+  document.getElementById('status-banner-text').textContent = msg;
+
+  const badge = document.getElementById('mode-badge');
+  badge.className = 'tag tag-error';
+  badge.textContent = 'ERROR';
+
+  if (state.activeChangeID) {
+    const detailTitle = document.getElementById('detail-title');
+    if (detailTitle && !detailTitle.textContent.trim()) {
+      detailTitle.textContent = msg;
+    }
+  } else {
+    document.getElementById('page-title').textContent = msg;
+  }
+}
+
 const announcer = document.createElement('div');
 announcer.setAttribute('aria-live', 'polite');
 announcer.className = 'visually-hidden';
@@ -34,8 +72,11 @@ async function loadHomeChanges() {
   const data = await fetchJSON('/api/changes');
   state.aggregatedChanges = data.changes || [];
   state.canWrite = false;
+  clearStatusBanner();
   document.getElementById('page-title').textContent = 'Changes';
-  document.getElementById('mode-badge').textContent = 'DAEMON · MULTI-REPO';
+  const badge = document.getElementById('mode-badge');
+  badge.className = 'tag tag-info';
+  badge.textContent = 'DAEMON · MULTI-REPO';
   setViewMode(false, false);
   renderChangesTable();
 }
@@ -49,6 +90,9 @@ async function loadDetail(reloadDiff = false) {
   if (reqSeq !== state.detailRequestSeq || reqRepo !== state.activeRepoID || reqChange !== state.activeChangeID) return;
   state.canWrite = Boolean(payload.can_write);
   setViewMode(true, state.canWrite);
+  clearStatusBanner();
+  const badge = document.getElementById('mode-badge');
+  badge.className = 'tag tag-info';
   const detail = payload.detail;
   renderDetailHeader(detail, payload);
   renderVotes(detail, loadDetail);
@@ -135,7 +179,7 @@ function connectDaemonSSE() {
 }
 
 async function navigate() {
-  document.getElementById('status-banner').classList.remove('show');
+  clearStatusBanner();
   ++state.detailRequestSeq;
   ++state.diffRequestSeq;
   for (const s of state.runStreams.values()) clearHydrateRetryTimer(s);
@@ -148,6 +192,7 @@ async function navigate() {
   if (route) {
     if (route.repoID !== state.activeRepoID || route.changeID !== state.activeChangeID) {
       state.canWrite = false;
+      document.getElementById('detail-title').textContent = '';
     }
     state.activeRepoID = route.repoID;
     state.activeChangeID = route.changeID;
@@ -180,10 +225,14 @@ chips.forEach((chip) => {
 document.getElementById('back-home-btn').addEventListener('click', () => {
   window.location.hash = '#/';
 });
-document.getElementById('home-refresh-btn').addEventListener('click', loadHomeChanges);
+document.getElementById('home-refresh-btn').addEventListener('click', () => {
+  loadHomeChanges().catch(showAppError);
+});
 document.getElementById('from-ps').addEventListener('change', loadDiff);
 document.getElementById('to-ps').addEventListener('change', loadDiff);
-document.getElementById('refresh-btn').addEventListener('click', () => loadDetail(true));
+document.getElementById('refresh-btn').addEventListener('click', () => {
+  loadDetail(true).catch(showAppError);
+});
 document.getElementById('cross-repo-dismiss').addEventListener('click', () => {
   document.getElementById('cross-repo-banner').classList.remove('show');
 });
@@ -191,11 +240,16 @@ document.getElementById('cross-repo-dismiss').addEventListener('click', () => {
 setupOverrideDialog(announcer, loadDetail);
 
 async function boot() {
-  window.addEventListener('hashchange', navigate);
+  window.addEventListener('hashchange', () => {
+    navigate().catch(showAppError);
+  });
+  if (document.readyState === 'complete') {
+    loadOptionalFonts();
+  } else {
+    window.addEventListener('load', loadOptionalFonts, { once: true });
+  }
   connectDaemonSSE();
   await navigate();
 }
 
-boot().catch((err) => {
-  document.getElementById('page-title').textContent = 'Error: ' + err.message;
-});
+boot().catch(showAppError);

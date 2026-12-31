@@ -370,7 +370,7 @@ export function setupOverrideDialog(announcer, onReloadDetail) {
       document.getElementById('status-banner-text').textContent = res.auto_close
         ? `Human-Override applied (state: ${res.change.state}). Arbitration server has exited.`
         : `Human-Override applied (state: ${res.change.state}).`;
-      document.getElementById('status-banner').classList.add('show');
+      document.getElementById('status-banner').className = 'banner tag-success show';
       descInput.value = '';
       descInput.classList.remove('user-invalid-fallback');
       syncDescAria(false);

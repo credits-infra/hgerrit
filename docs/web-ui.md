@@ -39,7 +39,7 @@ The `hgerrit` daemon embeds a loopback-only multi-repository Web UI for browsing
 
 ## UI layout and interactive behavior
 
-The HTML page, ES modules, and `diff2html` assets are compiled into the `hgerrit` binary via `//go:embed`. The stylesheet loads `Google Sans Flex` and `Noto Sans SC` from Google Fonts (`fonts.googleapis.com` / `fonts.gstatic.com`, allowlisted in tests) with full system-font fallbacks so the UI remains usable offline. The UI follows Material Design 3 Expressive semantic tokens with automatic `prefers-color-scheme: dark` support:
+The HTML page, ES modules, and `diff2html` assets are compiled into the `hgerrit` binary via `//go:embed`. To avoid blocking first paint on restricted or offline networks, `Google Sans Flex` and `Noto Sans SC` are injected asynchronously from Google Fonts (`fonts.googleapis.com` / `fonts.gstatic.com`, centrally allowlisted in tests) with `referrerPolicy="no-referrer"` and full system-font fallbacks (note: when online, font requests remain visible to Google from the client IP). The UI follows Material Design 3 Expressive semantic tokens with automatic `prefers-color-scheme: dark` support:
 
 - **Multi-repository home view (`#/`):** Displays `Subject / ID`, `Repo`, `Status`, `PS`, `V`, `CR`, and `Updated` in a Gerrit-style table, highlighting `NEEDS_HUMAN` rows at the top and collapsing into labeled cards on narrow screens.
 - **Search and quick filters**: The search box supports in-memory `status:`, `repo:`, `is:open`, `is:closed`, `actor:`, and free-text matching alongside `Needs Human`, `Active`, and `All` quick filters.
