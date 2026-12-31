@@ -10,9 +10,13 @@ function effectiveDiffFormat() {
   return state.selectedDiffFormat;
 }
 
+function renderNotice(targetEl, message, className = 'diff-notice') {
+  targetEl.innerHTML = `<div class="${className}">${escapeHTML(message)}</div>`;
+}
+
 function renderDiffTextInto(targetEl, diffText, drawFileList) {
   if (!diffText) {
-    targetEl.innerHTML = '<div class="diff-notice">Empty diff (binary file or metadata-only change).</div>';
+    renderNotice(targetEl, 'Empty diff (binary file or metadata-only change).');
     return;
   }
   if (window.Diff2HtmlUI) {
@@ -29,6 +33,18 @@ function renderDiffTextInto(targetEl, diffText, drawFileList) {
   }
 }
 
+async function fetchAndRenderDiff(box, url, loadingText, drawFileList, onLoaded) {
+  renderNotice(box, loadingText);
+  try {
+    const res = await fetchJSON(url);
+    const diffText = res.diff || '';
+    onLoaded(diffText);
+    renderDiffTextInto(box, diffText, drawFileList);
+  } catch (err) {
+    renderNotice(box, `Failed to load diff: ${err.message}`, 'diff-notice text-error');
+  }
+}
+
 export async function loadDiff() {
   const reqSeq = ++state.diffRequestSeq;
   const reqRepo = state.activeRepoID;
@@ -36,19 +52,19 @@ export async function loadDiff() {
   const fromPS = document.getElementById('from-ps').value || '0';
   const toPS = document.getElementById('to-ps').value || '0';
   const container = document.getElementById('diff-container');
-  container.innerHTML = '<div class="muted">Loading diff...</div>';
+  renderNotice(container, 'Loading diff...', 'muted');
   let data;
   try {
     data = await fetchJSON(`${apiBase()}/diff?from=${fromPS}&to=${toPS}&stats_only=1`);
   } catch (err) {
     if (reqSeq !== state.diffRequestSeq || reqRepo !== state.activeRepoID || reqChange !== state.activeChangeID) return;
-    container.innerHTML = `<div class="text-error">Failed to load diff: ${escapeHTML(err.message)}</div>`;
+    renderNotice(container, `Failed to load diff: ${err.message}`, 'text-error');
     return;
   }
   if (reqSeq !== state.diffRequestSeq || reqRepo !== state.activeRepoID || reqChange !== state.activeChangeID) return;
   const stats = data.stats || [];
   if (stats.length === 0) {
-    container.innerHTML = '<div class="muted">No diff available for selected patchsets.</div>';
+    renderNotice(container, 'No diff available for selected patchsets.', 'muted');
     return;
   }
 
@@ -108,14 +124,9 @@ export async function loadDiff() {
     btn.setAttribute('aria-expanded', 'true');
 
     if (!fileDiffCache.has(filePath)) {
-      box.innerHTML = '<div class="diff-notice">Loading diff...</div>';
-      try {
-        const res = await fetchJSON(`${apiBase()}/diff?from=${fromPS}&to=${toPS}&file=${encodeURIComponent(filePath)}`);
-        fileDiffCache.set(filePath, res.diff || '');
-      } catch (err) {
-        box.innerHTML = `<div class="diff-notice text-error">Failed to load diff: ${escapeHTML(err.message)}</div>`;
-        return;
-      }
+      const url = `${apiBase()}/diff?from=${fromPS}&to=${toPS}&file=${encodeURIComponent(filePath)}`;
+      await fetchAndRenderDiff(box, url, 'Loading diff...', false, (text) => fileDiffCache.set(filePath, text));
+      return;
     }
     renderDiffTextInto(box, fileDiffCache.get(filePath), false);
   }
@@ -138,15 +149,12 @@ export async function loadDiff() {
     allBox.hidden = false;
     loadAllBtn.textContent = 'Hide All Diffs';
     if (!allLoaded) {
-      allBox.innerHTML = '<div class="diff-notice">Loading full diff...</div>';
-      try {
-        const res = await fetchJSON(`${apiBase()}/diff?from=${fromPS}&to=${toPS}`);
-        fullDiffText = res.diff || '';
+      const url = `${apiBase()}/diff?from=${fromPS}&to=${toPS}`;
+      await fetchAndRenderDiff(allBox, url, 'Loading full diff...', true, (text) => {
+        fullDiffText = text;
         allLoaded = true;
-      } catch (err) {
-        allBox.innerHTML = `<div class="diff-notice text-error">Failed to load diff: ${escapeHTML(err.message)}</div>`;
-        return;
-      }
+      });
+      return;
     }
     renderDiffTextInto(allBox, fullDiffText, true);
   });

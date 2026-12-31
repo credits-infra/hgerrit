@@ -1,6 +1,6 @@
 // Execution & Logs cards, collapsible Steps/Raw Log drawer, and live hydration.
 
-import { apiBase, escapeHTML, fetchJSON, scoreTagClass } from './api.js';
+import { apiBase, escapeHTML, fetchJSON, formatSignedScore, scoreTagClass } from './api.js';
 import { state } from './state.js';
 import {
   HYDRATE_ERROR_RETRY_MS,
@@ -35,21 +35,23 @@ export function stopRunDurationTimer() {
   }
 }
 
+function getActiveRunningCards(container) {
+  if (!container) return [];
+  return [...container.querySelectorAll('.run-card[data-run-status="RUNNING"][data-started-at]')].filter((card) => {
+    const startedAt = card.dataset.startedAt || '';
+    return startedAt && !Number.isNaN(Date.parse(startedAt));
+  });
+}
+
 function refreshRunningDurations() {
   const container = document.getElementById('runs-container');
-  if (!container) {
-    stopRunDurationTimer();
-    return;
-  }
-  const cards = container.querySelectorAll('.run-card[data-run-status="RUNNING"][data-started-at]');
+  const cards = getActiveRunningCards(container);
   let active = 0;
   const nowMs = Date.now();
   for (const card of cards) {
-    const startedAt = card.dataset.startedAt || '';
-    if (!startedAt || Number.isNaN(Date.parse(startedAt))) continue;
     const tag = card.querySelector('.run-duration-tag');
     if (tag) {
-      tag.textContent = formatRunDuration({ status: 'RUNNING', started_at: startedAt }, nowMs);
+      tag.textContent = formatRunDuration({ status: 'RUNNING', started_at: card.dataset.startedAt }, nowMs);
       active += 1;
     }
   }
@@ -60,11 +62,7 @@ function refreshRunningDurations() {
 
 function syncRunDurationTimer() {
   const container = document.getElementById('runs-container');
-  const hasRunning = Boolean(container && [...container.querySelectorAll('.run-card[data-run-status="RUNNING"][data-started-at]')].some((card) => {
-    const startedAt = card.dataset.startedAt || '';
-    return startedAt && !Number.isNaN(Date.parse(startedAt));
-  }));
-  if (!hasRunning) {
+  if (getActiveRunningCards(container).length === 0) {
     stopRunDurationTimer();
     return;
   }
@@ -132,6 +130,150 @@ function createStepDetailsElement(key, st) {
   return det;
 }
 
+function runStatusMeta(statusUpper) {
+  if (statusUpper === 'RUNNING') {
+    return {
+      cardClass: 'run-card running',
+      tagClass: 'tag tag-info run-status-tag',
+      dotClass: 'running',
+      actLabel: 'Current running:',
+      defaultActText: 'Waiting for output...'
+    };
+  }
+  if (statusUpper === 'FAILED') {
+    return {
+      cardClass: 'run-card failed',
+      tagClass: 'tag tag-error run-status-tag',
+      dotClass: 'error',
+      actLabel: 'Last activity:',
+      defaultActText: 'Run failed (expand to inspect log)'
+    };
+  }
+  return {
+    cardClass: 'run-card',
+    tagClass: 'tag tag-success run-status-tag',
+    dotClass: 'done',
+    actLabel: 'Last activity:',
+    defaultActText: 'Completed'
+  };
+}
+
+function createRunCardShell(r, key, statusUpper, cardClass) {
+  const card = document.createElement('div');
+  card.className = cardClass;
+  card.dataset.runKey = key;
+  card.dataset.runStatus = statusUpper;
+  card.dataset.psNum = String(r.ps_num);
+  card.dataset.actor = r.actor;
+  card.dataset.startedAt = r.started_at || '';
+  return card;
+}
+
+function createVerifiedRunCard(r, key, statusUpper, durSec) {
+  const card = createRunCardShell(r, key, statusUpper, 'run-card');
+  card.innerHTML = `
+    <div class="run-head">
+      <div class="run-meta">
+        <span class="tag tag-success">Verified +1 (${durSec})</span>
+        <span class="mono">PS${r.ps_num}</span>
+      </div>
+      <details data-ps="${r.ps_num}" data-actor="${escapeHTML(r.actor)}">
+        <summary>Raw Log</summary>
+        <pre class="log-pre">Loading...</pre>
+      </details>
+    </div>`;
+  card.querySelectorAll('details').forEach((det) => {
+    det.addEventListener('toggle', () => {
+      if (det.open) {
+        loadRawLog(det.dataset.ps, det.dataset.actor, det.querySelector('pre'), false);
+      }
+    });
+  });
+  return card;
+}
+
+function createExpandableRunCard(r, key, statusUpper, durSec, votes, threads) {
+  const meta = runStatusMeta(statusUpper);
+  const card = createRunCardShell(r, key, statusUpper, meta.cardClass);
+  const vote = votes.find((v) => v.ps_num === r.ps_num && v.actor === r.actor);
+  const threadCount = threads.filter((t) => t.ps_num === r.ps_num && t.author === r.actor).length;
+  const stream = getOrCreateRunStream(key);
+  const isExpanded = state.expandedRuns.has(key);
+  const scoreBadge = vote ? `<span class="${scoreTagClass(vote.score)}">${formatSignedScore(vote.score)}</span>` : '';
+  const statusLabel = statusUpper === 'FAILED' ? 'FAILED' : (statusUpper === 'RUNNING' ? 'RUNNING' : escapeHTML(statusUpper));
+
+  card.innerHTML = `
+    <div class="run-head">
+      <div class="run-meta">
+        <strong class="mono">${escapeHTML(r.actor)}</strong>
+        <span class="mono">PS${r.ps_num}</span>
+        <span class="${meta.tagClass}">${statusLabel}</span>
+        ${scoreBadge}
+        <span class="tag run-duration-tag">${durSec}</span>
+        ${r.driver !== 'verified' ? `<span class="tag">${threadCount} threads</span>` : ''}
+      </div>
+      <button type="button" class="btn btn-sm run-toggle-btn" aria-expanded="${isExpanded ? 'true' : 'false'}">${isExpanded ? 'Collapse' : 'Expand'}</button>
+    </div>`;
+
+  const totalSteps = Math.max(stream.stepCount || 0, stream.stepOrder.length);
+  const bar = document.createElement('div');
+  bar.className = 'run-activity-bar';
+  bar.innerHTML = `
+    <span class="activity-dot ${meta.dotClass}"></span>
+    <span class="activity-label">${meta.actLabel}</span>
+    <span class="run-activity-text"></span>
+    <span class="tag step-count-tag">${totalSteps > 0 ? `${totalSteps} steps` : 'log'}</span>`;
+  bar.querySelector('.run-activity-text').textContent = stream.currentActivity || meta.defaultActText;
+  card.appendChild(bar);
+
+  const drawer = document.createElement('div');
+  drawer.className = 'run-drawer';
+  drawer.hidden = !isExpanded;
+  card.appendChild(drawer);
+
+  const toggleBtn = card.querySelector('.run-toggle-btn');
+  toggleBtn.addEventListener('click', () => {
+    const nextExpanded = !state.expandedRuns.has(key);
+    if (nextExpanded) {
+      state.expandedRuns.add(key);
+    } else {
+      state.expandedRuns.delete(key);
+    }
+    drawer.hidden = !nextExpanded;
+    toggleBtn.textContent = nextExpanded ? 'Collapse' : 'Expand';
+    toggleBtn.setAttribute('aria-expanded', nextExpanded ? 'true' : 'false');
+    if (nextExpanded) {
+      renderRunDrawer(card, key, r.ps_num, r.actor);
+      if (!stream.hydrated) {
+        hydrateRunStream(r.ps_num, r.actor, key);
+      }
+    }
+  });
+
+  if (isExpanded) {
+    renderRunDrawer(card, key, r.ps_num, r.actor);
+    if (!stream.hydrated) {
+      hydrateRunStream(r.ps_num, r.actor, key);
+    }
+  } else if (statusUpper === 'RUNNING' && !stream.hydrated) {
+    hydrateRunStream(r.ps_num, r.actor, key);
+  }
+
+  return card;
+}
+
+function syncRawLogPre(pre, stream, force = false) {
+  const verStr = String(stream.rawVersion);
+  const epStr = String(stream.episode);
+  if (!force && pre.dataset.rawVersion === verStr && pre.dataset.rawEpisode === epStr) {
+    return;
+  }
+  pre.dataset.rawVersion = verStr;
+  pre.dataset.rawEpisode = epStr;
+  pre.textContent = formatStreamRawDisplay(stream, stream.hydrated ? '(empty log)' : 'Loading log...');
+  pre.scrollTop = pre.scrollHeight;
+}
+
 export function renderRuns(detail) {
   const container = document.getElementById('runs-container');
   const runs = (detail.reviewer_runs || []).filter((r) => r.driver !== 'subagent');
@@ -147,116 +289,11 @@ export function renderRuns(detail) {
   container.innerHTML = '';
   for (const r of runs) {
     const key = `${state.activeRepoID}:${state.activeChangeID}:${r.ps_num}:${r.actor}`;
-    const card = document.createElement('div');
     const statusUpper = String(r.status || '').toUpperCase();
-    card.className = 'run-card' + (statusUpper === 'FAILED' ? ' failed' : statusUpper === 'RUNNING' ? ' running' : '');
-    card.dataset.runKey = key;
-    card.dataset.runStatus = statusUpper;
-    card.dataset.psNum = String(r.ps_num);
-    card.dataset.actor = r.actor;
-    card.dataset.startedAt = r.started_at || '';
-
-    const vote = votes.find((v) => v.ps_num === r.ps_num && v.actor === r.actor);
-    const threadCount = threads.filter((t) => t.ps_num === r.ps_num && t.author === r.actor).length;
     const durSec = formatRunDuration(r);
-
-    if (r.driver === 'verified' && statusUpper === 'DONE') {
-      card.innerHTML = `
-        <div class="run-head">
-          <div class="run-meta">
-            <span class="tag tag-success">Verified +1 (${durSec})</span>
-            <span class="mono">PS${r.ps_num}</span>
-          </div>
-          <details data-ps="${r.ps_num}" data-actor="${escapeHTML(r.actor)}">
-            <summary>Raw Log</summary>
-            <pre class="log-pre">Loading...</pre>
-          </details>
-        </div>`;
-      card.querySelectorAll('details').forEach((det) => {
-        det.addEventListener('toggle', () => {
-          if (det.open) {
-            loadRawLog(det.dataset.ps, det.dataset.actor, det.querySelector('pre'), false);
-          }
-        });
-      });
-      container.appendChild(card);
-      continue;
-    }
-
-    const stream = getOrCreateRunStream(key);
-
-    const isExpanded = state.expandedRuns.has(key);
-    const scoreBadge = vote ? `<span class="${scoreTagClass(vote.score)}">${vote.score > 0 ? '+' + vote.score : vote.score}</span>` : '';
-    const statusTag = statusUpper === 'FAILED'
-      ? '<span class="tag tag-error run-status-tag">FAILED</span>'
-      : statusUpper === 'RUNNING'
-        ? '<span class="tag tag-info run-status-tag">RUNNING</span>'
-        : `<span class="tag tag-success run-status-tag">${escapeHTML(statusUpper)}</span>`;
-
-    card.innerHTML = `
-      <div class="run-head">
-        <div class="run-meta">
-          <strong class="mono">${escapeHTML(r.actor)}</strong>
-          <span class="mono">PS${r.ps_num}</span>
-          ${statusTag}
-          ${scoreBadge}
-          <span class="tag run-duration-tag">${durSec}</span>
-          ${r.driver !== 'verified' ? `<span class="tag">${threadCount} threads</span>` : ''}
-        </div>
-        <button type="button" class="btn btn-sm run-toggle-btn" aria-expanded="${isExpanded ? 'true' : 'false'}">${isExpanded ? 'Collapse' : 'Expand'}</button>
-      </div>`;
-
-    const dotClass = statusUpper === 'RUNNING' ? 'running' : (statusUpper === 'FAILED' ? 'error' : 'done');
-    const actLabel = statusUpper === 'RUNNING' ? 'Current running:' : 'Last activity:';
-    const defaultActText = statusUpper === 'RUNNING'
-      ? 'Waiting for output...'
-      : (statusUpper === 'FAILED' ? 'Run failed (expand to inspect log)' : 'Completed');
-    const actText = stream.currentActivity || defaultActText;
-    const totalSteps = Math.max(stream.stepCount || 0, stream.stepOrder.length);
-
-    const bar = document.createElement('div');
-    bar.className = 'run-activity-bar';
-    bar.innerHTML = `
-      <span class="activity-dot ${dotClass}"></span>
-      <span class="activity-label">${actLabel}</span>
-      <span class="run-activity-text"></span>
-      <span class="tag step-count-tag">${totalSteps > 0 ? `${totalSteps} steps` : 'log'}</span>`;
-    bar.querySelector('.run-activity-text').textContent = actText;
-    card.appendChild(bar);
-
-    const drawer = document.createElement('div');
-    drawer.className = 'run-drawer';
-    drawer.hidden = !isExpanded;
-    card.appendChild(drawer);
-
-    const toggleBtn = card.querySelector('.run-toggle-btn');
-    toggleBtn.addEventListener('click', () => {
-      if (state.expandedRuns.has(key)) {
-        state.expandedRuns.delete(key);
-        drawer.hidden = true;
-        toggleBtn.textContent = 'Expand';
-        toggleBtn.setAttribute('aria-expanded', 'false');
-      } else {
-        state.expandedRuns.add(key);
-        drawer.hidden = false;
-        toggleBtn.textContent = 'Collapse';
-        toggleBtn.setAttribute('aria-expanded', 'true');
-        renderRunDrawer(card, key, r.ps_num, r.actor);
-        if (!stream.hydrated) {
-          hydrateRunStream(r.ps_num, r.actor, key);
-        }
-      }
-    });
-
-    if (isExpanded) {
-      renderRunDrawer(card, key, r.ps_num, r.actor);
-      if (!stream.hydrated) {
-        hydrateRunStream(r.ps_num, r.actor, key);
-      }
-    } else if (statusUpper === 'RUNNING' && !stream.hydrated) {
-      hydrateRunStream(r.ps_num, r.actor, key);
-    }
-
+    const card = (r.driver === 'verified' && statusUpper === 'DONE')
+      ? createVerifiedRunCard(r, key, statusUpper, durSec)
+      : createExpandableRunCard(r, key, statusUpper, durSec, votes, threads);
     container.appendChild(card);
   }
   syncRunDurationTimer();
@@ -287,11 +324,8 @@ export function renderRunDrawer(card, key, psNum, actor) {
     const pre = document.createElement('pre');
     pre.className = 'log-pre';
     pre.dataset.liveKey = key;
-    pre.dataset.rawVersion = String(stream.rawVersion);
-    pre.dataset.rawEpisode = String(stream.episode);
-    pre.textContent = formatStreamRawDisplay(stream, stream.hydrated ? '(empty log)' : 'Loading log...');
     bodyEl.appendChild(pre);
-    pre.scrollTop = pre.scrollHeight;
+    syncRawLogPre(pre, stream, true);
     return;
   }
 
@@ -354,16 +388,7 @@ export function updateRunCardFromStream(key, updatedSteps) {
   const mode = state.runViewModes.get(key) || (stream.stepOrder.length > 0 ? 'steps' : 'raw');
   if (mode === 'raw') {
     const pre = card.querySelector(`pre[data-live-key="${CSS.escape(key)}"]`);
-    if (pre) {
-      const verStr = String(stream.rawVersion);
-      const epStr = String(stream.episode);
-      if (pre.dataset.rawVersion !== verStr || pre.dataset.rawEpisode !== epStr) {
-        pre.dataset.rawVersion = verStr;
-        pre.dataset.rawEpisode = epStr;
-        pre.textContent = formatStreamRawDisplay(stream, stream.hydrated ? '(empty log)' : 'Loading log...');
-        pre.scrollTop = pre.scrollHeight;
-      }
-    }
+    if (pre) syncRawLogPre(pre, stream, false);
     return;
   }
 

@@ -24,6 +24,10 @@ export function scoreTagClass(score) {
   return 'tag tag-warning';
 }
 
+export function formatSignedScore(score) {
+  return score > 0 ? '+' + score : String(score);
+}
+
 export function formatRelTime(isoStr) {
   if (!isoStr) return '-';
   const ts = Date.parse(isoStr);

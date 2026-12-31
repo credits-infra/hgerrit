@@ -5,6 +5,7 @@ import {
   escapeHTML,
   fetchJSON,
   formatRelTime,
+  formatSignedScore,
   scoreTagClass,
   stateTagClass,
   writeHeaders
@@ -46,6 +47,18 @@ export function matchesSearch(item, queryStr) {
   return true;
 }
 
+function renderVerifiedBadge(score) {
+  if (score > 0) return '<span class="tag tag-success">+1</span>';
+  if (score < 0) return '<span class="tag tag-error">-1</span>';
+  return '<span class="tag">-</span>';
+}
+
+function renderCRBadge(summary) {
+  if (!summary) return '<span class="tag">-</span>';
+  const crNum = Number.parseInt(summary, 10);
+  return `<span class="${scoreTagClass(Number.isNaN(crNum) ? 0 : crNum)}">${escapeHTML(summary)}</span>`;
+}
+
 export function renderChangesTable() {
   const tbody = document.getElementById('changes-body');
   const filtered = state.aggregatedChanges.filter((c) => matchesSearch(c, state.searchQuery));
@@ -59,15 +72,6 @@ export function renderChangesTable() {
   tbody.innerHTML = filtered.map((c) => {
     const isNH = c.state === 'NEEDS_HUMAN';
     const statusLabel = c.state === 'IN_REVIEW' ? `${c.state} (${c.votes_received}/${c.quorum})` : c.state;
-    const vBadge = c.verified_score > 0
-      ? '<span class="tag tag-success">+1</span>'
-      : c.verified_score < 0
-        ? '<span class="tag tag-error">-1</span>'
-        : '<span class="tag">-</span>';
-    const crNum = Number.parseInt(c.cr_summary, 10);
-    const crBadge = c.cr_summary
-      ? `<span class="${scoreTagClass(Number.isNaN(crNum) ? 0 : crNum)}">${escapeHTML(c.cr_summary)}</span>`
-      : '<span class="tag">-</span>';
     const hash = `#/repo/${encodeURIComponent(c.repo_id)}/change/${encodeURIComponent(c.change_id)}`;
 
     return `<tr class="change-row ${isNH ? 'needs-human-row' : ''}" data-href="${hash}">
@@ -78,8 +82,8 @@ export function renderChangesTable() {
       <td data-label="Repo" class="mono">${escapeHTML(c.repo_name)}</td>
       <td data-label="Status"><span class="${stateTagClass(c.state)}">${escapeHTML(statusLabel)}</span></td>
       <td data-label="PS" class="mono">ps${c.current_ps}</td>
-      <td data-label="V">${vBadge}</td>
-      <td data-label="CR">${crBadge}</td>
+      <td data-label="V">${renderVerifiedBadge(c.verified_score)}</td>
+      <td data-label="CR">${renderCRBadge(c.cr_summary)}</td>
       <td data-label="Updated">${escapeHTML(formatRelTime(c.updated_at))}</td>
     </tr>`;
   }).join('');
@@ -117,12 +121,9 @@ export function renderDetailHeader(detail, payload) {
   const prevFrom = isSameChange ? fromSel.value : '';
   const prevTo = isSameChange ? toSel.value : '';
 
-  fromSel.innerHTML = '<option value="0">Base</option>';
-  toSel.innerHTML = '';
-  for (const ps of (detail.patchsets || [])) {
-    fromSel.innerHTML += `<option value="${ps.ps_num}">PS${ps.ps_num}</option>`;
-    toSel.innerHTML += `<option value="${ps.ps_num}">PS${ps.ps_num}</option>`;
-  }
+  const psOptions = (detail.patchsets || []).map((ps) => `<option value="${ps.ps_num}">PS${ps.ps_num}</option>`).join('');
+  fromSel.innerHTML = '<option value="0">Base</option>' + psOptions;
+  toSel.innerHTML = psOptions;
   fromSel.value = (prevFrom && [...fromSel.options].some((o) => o.value === prevFrom)) ? prevFrom : '0';
   const trackingLatest = isSameChange && prevTo && ch.current_ps > prevLatestPS && Number(prevTo) === prevLatestPS;
   if (trackingLatest && ch.current_ps > 0) {
@@ -140,31 +141,31 @@ export function renderVotes(detail, onReloadDetail) {
   const runs = detail.reviewer_runs || [];
   const currentPS = detail.change.current_ps;
 
-  let html = '';
+  const rows = [];
   for (const v of votes) {
-    html += `<tr>
+    rows.push(`<tr>
       <td class="mono">PS${v.ps_num}</td>
       <td class="mono">${escapeHTML(v.actor)}</td>
       <td>${escapeHTML(v.axis)}</td>
-      <td><span class="${scoreTagClass(v.score)}">${v.score > 0 ? '+' + v.score : v.score}</span></td>
+      <td><span class="${scoreTagClass(v.score)}">${formatSignedScore(v.score)}</span></td>
       <td>${escapeHTML(v.description)}</td>
       <td></td>
-    </tr>`;
+    </tr>`);
   }
   for (const r of runs) {
     const hasReviewVote = votes.some((v) => v.ps_num === r.ps_num && v.actor === r.actor && v.axis === 'Code-Review');
     if (r.ps_num === currentPS && r.driver !== 'verified' && !r.skipped && r.status !== 'DONE' && !hasReviewVote) {
-      html += `<tr>
+      rows.push(`<tr>
         <td class="mono">PS${r.ps_num}</td>
         <td class="mono">${escapeHTML(r.actor)}</td>
         <td>Code-Review</td>
         <td><span class="tag">${escapeHTML(r.status)}</span></td>
         <td>Awaiting vote</td>
         <td><button type="button" class="btn btn-sm skip-btn" data-actor="${escapeHTML(r.actor)}">Skip</button></td>
-      </tr>`;
+      </tr>`);
     }
   }
-  tbody.innerHTML = html || '<tr><td colspan="6">No votes recorded yet.</td></tr>';
+  tbody.innerHTML = rows.join('') || '<tr><td colspan="6">No votes recorded yet.</td></tr>';
   tbody.querySelectorAll('.skip-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       try {
@@ -181,6 +182,12 @@ export function renderVotes(detail, onReloadDetail) {
   });
 }
 
+function renderTriageNote(t) {
+  if (!t.triage_decision) return '';
+  const evidence = t.triage_evidence ? `(Evidence: ${escapeHTML(t.triage_evidence)})` : '';
+  return `<div class="thread-triage-note">Triage: <strong>${escapeHTML(t.triage_decision)}</strong> ${escapeHTML(t.triage_rationale)} ${evidence}</div>`;
+}
+
 function renderThreadCard(t, isResolved) {
   const repliesHTML = (t.replies || []).map((rep) => `
     <div class="reply-box">
@@ -188,16 +195,13 @@ function renderThreadCard(t, isResolved) {
       ${rep.counterexample ? `<div class="mono text-error">Counterexample: ${escapeHTML(rep.counterexample)}</div>` : ''}
     </div>
   `).join('');
-  const triageNote = t.triage_decision
-    ? `<div class="thread-triage-note">Triage: <strong>${escapeHTML(t.triage_decision)}</strong> ${escapeHTML(t.triage_rationale)} ${t.triage_evidence ? '(Evidence: ' + escapeHTML(t.triage_evidence) + ')' : ''}</div>`
-    : '';
   return `<article class="thread-item ${isResolved ? 'resolved' : 'unresolved'}">
     <div class="thread-head">
       <span class="mono">PS${t.ps_num} · ${escapeHTML(t.file_path)}:${t.line} · by ${escapeHTML(t.author)}</span>
       <span class="tag">${escapeHTML(t.status)}</span>
     </div>
     <div>${escapeHTML(t.body)}</div>
-    ${triageNote}
+    ${renderTriageNote(t)}
     ${repliesHTML}
   </article>`;
 }
