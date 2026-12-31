@@ -172,13 +172,19 @@ export function renderVotes(detail, onReloadDetail) {
   tbody.innerHTML = rows.join('') || '<tr><td colspan="6">No votes recorded yet.</td></tr>';
   tbody.querySelectorAll('.skip-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      const targetRepo = state.activeRepoID;
+      const targetChange = state.activeChangeID;
+      const baseURL = apiBase();
+      if (!targetRepo || !targetChange) return;
       try {
-        await fetchJSON(`${apiBase()}/reviewer-skip`, {
+        await fetchJSON(`${baseURL}/reviewer-skip`, {
           method: 'POST',
           headers: writeHeaders(),
           body: JSON.stringify({ actor: btn.dataset.actor })
         });
-        await onReloadDetail(false);
+        if (state.activeRepoID === targetRepo && state.activeChangeID === targetChange) {
+          await onReloadDetail(false);
+        }
       } catch (err) {
         alert(err.message);
       }
@@ -337,16 +343,26 @@ export function setupOverrideDialog(announcer, onReloadDetail) {
   });
 
   const dialog = document.getElementById('confirm-dialog');
+  let pendingOverride = null;
   function openOverrideDialog(score) {
+    if (!state.activeRepoID || !state.activeChangeID) return;
     if (!descInput.checkValidity()) {
       descInput.classList.add('user-invalid-fallback');
       syncDescAria(true);
       descInput.focus();
       return;
     }
+    const description = descInput.value.trim();
     state.pendingScore = score;
+    pendingOverride = {
+      repoID: state.activeRepoID,
+      changeID: state.activeChangeID,
+      baseURL: apiBase(),
+      score,
+      description
+    };
     document.getElementById('confirm-body').textContent =
-      `Submit Human-Override ${score > 0 ? '+1 (Force LGTM)' : '-1 (Force EXECUTOR_FIXING)'} with description: "${descInput.value.trim()}"?`;
+      `Submit Human-Override ${score > 0 ? '+1 (Force LGTM)' : '-1 (Force EXECUTOR_FIXING)'} with description: "${description}"?`;
     dialog.returnValue = '';
     dialog.showModal();
   }
@@ -357,16 +373,20 @@ export function setupOverrideDialog(announcer, onReloadDetail) {
   dialog.addEventListener('close', async () => {
     const choice = dialog.returnValue;
     dialog.returnValue = '';
-    if (choice !== 'confirm') return;
+    const target = pendingOverride;
+    pendingOverride = null;
+    if (choice !== 'confirm' || !target) return;
+    if (target.repoID !== state.activeRepoID || target.changeID !== state.activeChangeID) return;
     try {
-      const res = await fetchJSON(`${apiBase()}/override`, {
+      const res = await fetchJSON(`${target.baseURL}/override`, {
         method: 'POST',
         headers: writeHeaders(),
         body: JSON.stringify({
-          score: state.pendingScore,
-          description: descInput.value.trim()
+          score: target.score,
+          description: target.description
         })
       });
+      if (state.activeRepoID !== target.repoID || state.activeChangeID !== target.changeID) return;
       document.getElementById('status-banner-text').textContent = res.auto_close
         ? `Human-Override applied (state: ${res.change.state}). Arbitration server has exited.`
         : `Human-Override applied (state: ${res.change.state}).`;

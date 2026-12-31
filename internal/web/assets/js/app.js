@@ -98,6 +98,7 @@ async function loadHomeChanges() {
 }
 
 async function loadDetail(reloadDiff = false) {
+  if (!state.activeRepoID || !state.activeChangeID) return;
   const reqSeq = ++state.detailRequestSeq;
   const reqRepo = state.activeRepoID;
   const reqChange = state.activeChangeID;
@@ -206,6 +207,10 @@ function connectDaemonSSE() {
 }
 
 async function navigate() {
+  const confirmDialog = document.getElementById('confirm-dialog');
+  if (confirmDialog && confirmDialog.open) {
+    confirmDialog.close('cancel');
+  }
   clearStatusBanner();
   ++state.detailRequestSeq;
   ++state.diffRequestSeq;
