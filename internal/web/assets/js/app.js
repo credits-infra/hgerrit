@@ -43,6 +43,13 @@ function clearStatusBanner() {
   document.getElementById('status-banner-text').textContent = '';
 }
 
+function clearErrorBanner() {
+  const banner = document.getElementById('status-banner');
+  if (banner.classList.contains('tag-error')) {
+    clearStatusBanner();
+  }
+}
+
 function showAppError(err) {
   const msg = 'Error: ' + (err?.message || String(err));
   const banner = document.getElementById('status-banner');
@@ -69,10 +76,19 @@ announcer.className = 'visually-hidden';
 document.body.appendChild(announcer);
 
 async function loadHomeChanges() {
-  const data = await fetchJSON('/api/changes');
+  const reqSeq = ++state.detailRequestSeq;
+  const isCurrent = () => reqSeq === state.detailRequestSeq && state.activeChangeID === '';
+  let data;
+  try {
+    data = await fetchJSON('/api/changes');
+  } catch (err) {
+    if (isCurrent()) showAppError(err);
+    return;
+  }
+  if (!isCurrent()) return;
   state.aggregatedChanges = data.changes || [];
   state.canWrite = false;
-  clearStatusBanner();
+  clearErrorBanner();
   document.getElementById('page-title').textContent = 'Changes';
   const badge = document.getElementById('mode-badge');
   badge.className = 'tag tag-info';
@@ -85,12 +101,23 @@ async function loadDetail(reloadDiff = false) {
   const reqSeq = ++state.detailRequestSeq;
   const reqRepo = state.activeRepoID;
   const reqChange = state.activeChangeID;
+  const isCurrent = () => (
+    reqSeq === state.detailRequestSeq &&
+    reqRepo === state.activeRepoID &&
+    reqChange === state.activeChangeID
+  );
   setViewMode(true, state.canWrite);
-  const payload = await fetchJSON(apiBase());
-  if (reqSeq !== state.detailRequestSeq || reqRepo !== state.activeRepoID || reqChange !== state.activeChangeID) return;
+  let payload;
+  try {
+    payload = await fetchJSON(apiBase());
+  } catch (err) {
+    if (isCurrent()) showAppError(err);
+    return;
+  }
+  if (!isCurrent()) return;
   state.canWrite = Boolean(payload.can_write);
   setViewMode(true, state.canWrite);
-  clearStatusBanner();
+  clearErrorBanner();
   const badge = document.getElementById('mode-badge');
   badge.className = 'tag tag-info';
   const detail = payload.detail;
@@ -203,6 +230,7 @@ async function navigate() {
     state.activeChangeID = '';
     state.lastHeaderChangeKey = '';
     state.lastHeaderCurrentPS = 0;
+    setViewMode(false, false);
     await loadHomeChanges();
   }
 }

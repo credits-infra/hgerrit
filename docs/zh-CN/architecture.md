@@ -31,7 +31,7 @@ cmd/hgerrit
 | 持久化 | `modernc.org/sqlite` | 纯 Go SQLite 实现，无需 CGO，便于跨平台编译 |
 | 配置与终端 | `gopkg.in/yaml.v3`、`golang.org/x/term` | 解析配置文件，并在执行人工操作时校验真实交互式终端 |
 | 版本控制 | 宿主机 `git >= 2.20` | 通过底层 Plumbing 命令维护自定义引用与只读 Worktree |
-| 前端界面 | `//go:embed` HTML 壳、CSS、原生 ES 模块 + 离线 `diff2html` | 基于 Ant Design Design Tokens 与原生 Web API 构建，不发起外部网络请求 |
+| 前端界面 | `//go:embed` HTML 壳、CSS、原生 ES 模块 + 离线 `diff2html` | 基于 Material Design 3 Expressive 语义令牌与原生 Web API 构建；异步加载 Google Fonts（`no-referrer`）并保留系统字体回退 |
 
 ## 运行时存储布局
 

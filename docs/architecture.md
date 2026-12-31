@@ -31,7 +31,7 @@ cmd/hgerrit
 | Persistence | `modernc.org/sqlite` | Pure-Go SQLite driver without CGO for straightforward cross-platform builds |
 | Config and terminal | `gopkg.in/yaml.v3`, `golang.org/x/term` | Parses YAML configuration and verifies an interactive TTY before running human-only commands |
 | Version control | Host `git >= 2.20` | Maintains custom refs and read-only worktrees via low-level Git plumbing commands |
-| Frontend UI | `//go:embed` HTML shell, CSS, native ES modules + offline `diff2html` | Built with Ant Design design tokens and standard Web APIs; makes no external network requests |
+| Frontend UI | `//go:embed` HTML shell, CSS, native ES modules + offline `diff2html` | Built with Material Design 3 Expressive semantic tokens and standard Web APIs; asynchronously loads Google Fonts (`no-referrer`) with full system-font fallbacks |
 
 ## Runtime storage layout
 
