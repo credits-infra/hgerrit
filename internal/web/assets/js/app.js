@@ -184,8 +184,6 @@ document.getElementById('cross-repo-dismiss').addEventListener('click', () => {
 setupOverrideDialog(announcer, loadDetail);
 
 async function boot() {
-  const data = await fetchJSON('/api/changes');
-  state.aggregatedChanges = data.changes || [];
   window.addEventListener('hashchange', navigate);
   connectDaemonSSE();
   await navigate();

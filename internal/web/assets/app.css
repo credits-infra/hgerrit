@@ -73,6 +73,8 @@ body.home-mode { padding-bottom: 32px; }
 .tag {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 2px 8px;
   border-radius: 4px;
   font-size: 12px;
@@ -469,6 +471,9 @@ tr.needs-human-row:hover td { background: #ffe4e0; }
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   min-width: 0;
+  max-height: 460px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 .step-item {
   border: 1px solid var(--color-outline-variant);

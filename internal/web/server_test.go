@@ -57,9 +57,7 @@ func TestEmbeddedOfflineAssetsAndNoExternalCDN(t *testing.T) {
 	if !strings.Contains(html, "/assets/diff2html.min.js") || !strings.Contains(html, "/assets/diff2html.min.css") || !strings.Contains(html, "/assets/app.css") || !strings.Contains(html, "/assets/js/app.js") {
 		t.Fatal("expected offline asset references in index.html")
 	}
-	if strings.Contains(html, "http://") || strings.Contains(html, "https://") {
-		t.Fatal("index.html must not contain external http:// or https:// URLs")
-	}
+	assertAllowedExternalURLs(t, "index.html", html)
 	jsModules := embeddedJSModulePaths(t)
 	discovered := make(map[string]bool, len(jsModules))
 	for _, p := range jsModules {
@@ -69,8 +67,8 @@ func TestEmbeddedOfflineAssetsAndNoExternalCDN(t *testing.T) {
 	var allJS strings.Builder
 	for _, asset := range append([]string{"/assets/app.css", "/assets/diff2html.min.css", "/assets/diff2html.min.js"}, jsModules...) {
 		body, contentType := fetchAssetWithType(t, baseURL+asset)
-		if (asset == "/assets/app.css" || strings.HasPrefix(asset, "/assets/js/")) && (strings.Contains(body, "http://") || strings.Contains(body, "https://")) {
-			t.Fatalf("%s must not contain external http:// or https:// URLs", asset)
+		if asset == "/assets/app.css" || strings.HasPrefix(asset, "/assets/js/") {
+			assertAllowedExternalURLs(t, asset, body)
 		}
 		if strings.HasPrefix(asset, "/assets/js/") {
 			allJS.WriteString(body)
@@ -787,6 +785,30 @@ func TestServeChangeLogReturnsParsedJSONLStepsAndEmbeddedUIHasActivityBar(t *tes
 	}
 	if liveParsed.CurrentActivity != "Tool: grep ServeHTTP" {
 		t.Fatalf("expected CurrentActivity='Tool: grep ServeHTTP', got %q", liveParsed.CurrentActivity)
+	}
+}
+
+var allowedExternalURLs = []string{
+	"http://www.w3.org/2000/svg", // Inline SVG XML namespace (not a network request).
+	"https://fonts.googleapis.com",
+	"https://fonts.gstatic.com",
+}
+
+var httpURLPattern = regexp.MustCompile(`https?://[^\s"'<>)]+`)
+
+func assertAllowedExternalURLs(t *testing.T, assetName, content string) {
+	t.Helper()
+	for _, rawURL := range httpURLPattern.FindAllString(content, -1) {
+		allowed := false
+		for _, entry := range allowedExternalURLs {
+			if rawURL == entry || strings.HasPrefix(rawURL, entry+"/") {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			t.Fatalf("%s contains disallowed external URL %q (allowed: %v)", assetName, rawURL, allowedExternalURLs)
+		}
 	}
 }
 

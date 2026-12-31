@@ -210,7 +210,7 @@ function createExpandableRunCard(r, key, statusUpper, durSec, votes, threads) {
         <span class="${meta.tagClass}">${statusLabel}</span>
         ${scoreBadge}
         <span class="tag run-duration-tag">${durSec}</span>
-        ${r.driver !== 'verified' ? `<span class="tag">${threadCount} threads</span>` : ''}
+        ${r.driver !== 'verified' ? `<span class="tag">${threadCount} ${threadCount === 1 ? 'thread' : 'threads'}</span>` : ''}
       </div>
       <button type="button" class="btn btn-sm run-toggle-btn" aria-expanded="${isExpanded ? 'true' : 'false'}">${isExpanded ? 'Collapse' : 'Expand'}</button>
     </div>`;
