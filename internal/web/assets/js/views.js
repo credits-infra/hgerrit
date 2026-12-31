@@ -98,7 +98,7 @@ export function renderChangesTable() {
 
 export function renderDetailHeader(detail, payload) {
   const ch = detail.change;
-  document.getElementById('page-title').textContent = ch.title;
+  document.getElementById('detail-title').textContent = ch.title;
   document.getElementById('change-id-badge').textContent = ch.id;
   const st = document.getElementById('state-badge');
   st.textContent = ch.state;

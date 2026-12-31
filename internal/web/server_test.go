@@ -637,7 +637,7 @@ func TestDaemonServerOnDemandDiffMCPMountAndAssetChecks(t *testing.T) {
 		allJS.WriteByte('\n')
 	}
 	combined := html + "\n" + css + "\n" + allJS.String()
-	for _, want := range []string{`r.driver !== 'subagent'`, `stats_only=1`, `toggle-file-diff-btn`, `overflow-x: auto`, `min-width: 0`, `lastHeaderChangeKey`, `minmax(0, 2fr) minmax(0, 1fr)`, `votes-table`, `detailRequestSeq`, `diffRequestSeq`, `runStreams.clear()`} {
+	for _, want := range []string{`r.driver !== 'subagent'`, `stats_only=1`, `toggle-file-diff-btn`, `overflow-x: auto`, `min-width: 0`, `lastHeaderChangeKey`, `detail-stack`, `detail-title`, `votes-table`, `detailRequestSeq`, `diffRequestSeq`, `runStreams.clear()`} {
 		if !strings.Contains(combined, want) {
 			t.Fatalf("embedded UI assets missing expected UI behavior %q", want)
 		}

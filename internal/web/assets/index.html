@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>hgerrit · Local Code Review</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b57d0'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='monospace' font-size='16' font-weight='700' fill='%23ffffff'%3Eh%3C/text%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:opsz,wght@1..144,1..1000&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/assets/diff2html.min.css">
   <link rel="stylesheet" href="/assets/app.css">
 </head>
@@ -13,11 +16,7 @@
     <div class="title-group">
       <a href="#/" id="brand-link" class="brand">hgerrit</a>
       <button id="back-home-btn" type="button" class="btn btn-sm" hidden>&larr; All Changes</button>
-      <h1 id="page-title" class="change-title">Changes</h1>
-      <span id="repo-badge" class="tag mono" hidden></span>
-      <span id="change-id-badge" class="tag mono" hidden></span>
-      <span id="state-badge" class="tag" hidden></span>
-      <span id="round-badge" class="tag" hidden></span>
+      <h1 id="page-title" class="page-title">Changes</h1>
       <span id="mode-badge" class="tag tag-info">LOADING</span>
     </div>
 
@@ -78,34 +77,42 @@
       </div>
     </section>
 
-    <div id="detail-view" hidden>
-      <div class="grid-two">
-        <section class="card" aria-labelledby="votes-heading">
-          <h2 id="votes-heading" class="card-title">Votes Matrix</h2>
-          <div tabindex="0" class="table-wrapper">
-            <table class="votes-table">
-              <thead>
-                <tr>
-                  <th>PS</th>
-                  <th>Actor</th>
-                  <th>Axis</th>
-                  <th>Score</th>
-                  <th>Note</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody id="votes-body"></tbody>
-            </table>
-          </div>
-        </section>
+    <div id="detail-view" class="detail-stack" hidden>
+      <section class="change-header" aria-labelledby="detail-title">
+        <div class="change-header-meta">
+          <span id="repo-badge" class="tag mono" hidden></span>
+          <span id="change-id-badge" class="tag mono" hidden></span>
+          <span id="state-badge" class="tag" hidden></span>
+          <span id="round-badge" class="tag" hidden></span>
+        </div>
+        <h1 id="detail-title" class="change-title"></h1>
+      </section>
 
-        <section class="card" aria-labelledby="runs-heading">
-          <h2 id="runs-heading" class="card-title">Execution &amp; Logs</h2>
-          <div id="runs-container" class="run-list"></div>
-        </section>
-      </div>
+      <section class="card" aria-labelledby="votes-heading">
+        <h2 id="votes-heading" class="card-title">Votes Matrix</h2>
+        <div tabindex="0" class="table-wrapper">
+          <table class="votes-table">
+            <thead>
+              <tr>
+                <th>PS</th>
+                <th>Actor</th>
+                <th>Axis</th>
+                <th>Score</th>
+                <th>Note</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="votes-body"></tbody>
+          </table>
+        </div>
+      </section>
 
-      <section class="card mt-lg" aria-labelledby="threads-heading">
+      <section class="card" aria-labelledby="runs-heading">
+        <h2 id="runs-heading" class="card-title">Execution &amp; Logs</h2>
+        <div id="runs-container" class="run-list"></div>
+      </section>
+
+      <section class="card" aria-labelledby="threads-heading">
         <h2 id="threads-heading" class="card-title">Review Threads</h2>
         <div id="unresolved-threads" class="thread-list"></div>
         <details id="resolved-details" class="mt-md">
@@ -114,7 +121,7 @@
         </details>
       </section>
 
-      <section class="card mt-lg" aria-labelledby="diff-heading">
+      <section class="card" aria-labelledby="diff-heading">
         <h2 id="diff-heading" class="card-title">Patchset Diff</h2>
         <div id="diff-container"></div>
       </section>

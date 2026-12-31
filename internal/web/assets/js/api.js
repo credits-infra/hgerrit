@@ -74,6 +74,7 @@ export function setViewMode(isDetail, canWrite = false) {
   const showOverride = isDetail && Boolean(canWrite);
   document.body.classList.toggle('home-mode', !isDetail);
   document.body.classList.toggle('has-override-bar', showOverride);
+  document.getElementById('page-title').hidden = isDetail;
   document.getElementById('home-view').hidden = isDetail;
   document.getElementById('home-controls').hidden = isDetail;
   document.getElementById('detail-view').hidden = !isDetail;
