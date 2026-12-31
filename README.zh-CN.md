@@ -75,7 +75,13 @@ hgerrit ui
 
 ## 截图
 
-![Screenshot on main page](./docs/assets/screenshot_1.png)
+![首页视图（浅色主题）](./docs/assets/screenshot_1.png)
+
+![首页视图（深色主题）](./docs/assets/screenshot_dark.png)
+
+![详情页标题区与投票矩阵](./docs/assets/screenshot_detail.png)
+
+![执行日志与结构化 Markdown 评审线程](./docs/assets/screenshot_threads.png)
 
 ## 文档目录
 

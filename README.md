@@ -75,7 +75,13 @@ hgerrit ui
 
 ## Showcase
 
-![Screenshot on main page](./docs/assets/screenshot_1.png)
+![Home view (light theme)](./docs/assets/screenshot_1.png)
+
+![Home view (dark theme)](./docs/assets/screenshot_dark.png)
+
+![Change detail view with header and votes matrix](./docs/assets/screenshot_detail.png)
+
+![Execution logs and structured Markdown review threads](./docs/assets/screenshot_threads.png)
 
 ## Documentation
 
