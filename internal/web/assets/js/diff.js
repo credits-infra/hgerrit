@@ -36,24 +36,15 @@ function renderDiffTextInto(targetEl, diffText, drawFileList) {
   }
 }
 
-async function fetchAndRenderDiff(box, url, loadingText, drawFileList, onLoaded) {
-  renderNotice(box, loadingText);
-  let res;
-  try {
-    res = await fetchJSON(url);
-  } catch (err) {
-    renderNotice(box, `Failed to load diff: ${err.message}`, 'diff-notice text-error');
-    return;
-  }
-  const diffText = res.diff || '';
-  onLoaded(diffText);
-  renderDiffTextInto(box, diffText, drawFileList);
-}
-
 export async function loadDiff() {
   const reqSeq = ++state.diffRequestSeq;
   const reqRepo = state.activeRepoID;
   const reqChange = state.activeChangeID;
+  const isCurrentRequest = () => (
+    reqSeq === state.diffRequestSeq &&
+    reqRepo === state.activeRepoID &&
+    reqChange === state.activeChangeID
+  );
   const fromPS = document.getElementById('from-ps').value || '0';
   const toPS = document.getElementById('to-ps').value || '0';
   const container = document.getElementById('diff-container');
@@ -62,11 +53,11 @@ export async function loadDiff() {
   try {
     data = await fetchJSON(`${apiBase()}/diff?from=${fromPS}&to=${toPS}&stats_only=1`);
   } catch (err) {
-    if (reqSeq !== state.diffRequestSeq || reqRepo !== state.activeRepoID || reqChange !== state.activeChangeID) return;
+    if (!isCurrentRequest()) return;
     renderNotice(container, `Failed to load diff: ${err.message}`, 'text-error');
     return;
   }
-  if (reqSeq !== state.diffRequestSeq || reqRepo !== state.activeRepoID || reqChange !== state.activeChangeID) return;
+  if (!isCurrentRequest()) return;
   const stats = data.stats || [];
   if (stats.length === 0) {
     renderNotice(container, 'No diff available for selected patchsets.', 'muted');
@@ -114,6 +105,42 @@ export async function loadDiff() {
   `;
 
   const fileDiffCache = new Map();
+  const inFlightDiffs = new Map();
+  const ALL_DIFF_KEY = Symbol('all');
+
+  async function fetchAndRenderDiff(box, cacheKey, url, loadingText, drawFileList, onCached) {
+    const token = String((Number(box.dataset.openToken) || 0) + 1);
+    box.dataset.openToken = token;
+    const isActiveTarget = () => isCurrentRequest() && !box.hidden && box.dataset.openToken === token;
+    renderNotice(box, loadingText);
+
+    let promise = inFlightDiffs.get(cacheKey);
+    const isOwner = !promise;
+    if (isOwner) {
+      promise = fetchJSON(url)
+        .then((res) => ({ ok: true, text: res.diff || '' }))
+        .catch((err) => ({ ok: false, err }))
+        .finally(() => {
+          inFlightDiffs.delete(cacheKey);
+        });
+      inFlightDiffs.set(cacheKey, promise);
+    }
+
+    const result = await promise;
+    if (!result.ok) {
+      if (isActiveTarget()) {
+        renderNotice(box, `Failed to load diff: ${result.err.message}`, 'diff-notice text-error');
+      }
+      return;
+    }
+    if (isOwner && isCurrentRequest()) {
+      onCached(result.text);
+    }
+    if (isActiveTarget()) {
+      renderDiffTextInto(box, result.text, drawFileList);
+    }
+  }
+
   async function drawFileCard(card, forceOpen) {
     const filePath = card.dataset.file;
     const btn = card.querySelector('.toggle-file-diff-btn');
@@ -130,7 +157,7 @@ export async function loadDiff() {
 
     if (!fileDiffCache.has(filePath)) {
       const url = `${apiBase()}/diff?from=${fromPS}&to=${toPS}&file=${encodeURIComponent(filePath)}`;
-      await fetchAndRenderDiff(box, url, 'Loading diff...', false, (text) => fileDiffCache.set(filePath, text));
+      await fetchAndRenderDiff(box, filePath, url, 'Loading diff...', false, (text) => fileDiffCache.set(filePath, text));
       return;
     }
     renderDiffTextInto(box, fileDiffCache.get(filePath), false);
@@ -155,7 +182,7 @@ export async function loadDiff() {
     loadAllBtn.textContent = 'Hide All Diffs';
     if (!allLoaded) {
       const url = `${apiBase()}/diff?from=${fromPS}&to=${toPS}`;
-      await fetchAndRenderDiff(allBox, url, 'Loading full diff...', true, (text) => {
+      await fetchAndRenderDiff(allBox, ALL_DIFF_KEY, url, 'Loading full diff...', true, (text) => {
         fullDiffText = text;
         allLoaded = true;
       });
