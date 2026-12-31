@@ -11,6 +11,7 @@
   --color-error: #ff4d4f;
   --color-error-bg: #fff2f0;
   --color-error-border: #ffccc7;
+  --color-error-text: #cf1322;
   --color-info-bg: #e6f4ff;
   --color-info-border: #91caff;
   --color-surface: #ffffff;
@@ -81,7 +82,7 @@ body.home-mode { padding-bottom: 32px; }
 }
 .tag-success { color: #389e0d; background: var(--color-success-bg); border-color: var(--color-success-border); }
 .tag-warning { color: #d48806; background: var(--color-warning-bg); border-color: var(--color-warning-border); }
-.tag-error   { color: #cf1322; background: var(--color-error-bg); border-color: var(--color-error-border); }
+.tag-error   { color: var(--color-error-text); background: var(--color-error-bg); border-color: var(--color-error-border); }
 .tag-info    { color: #0958d9; background: var(--color-info-bg); border-color: var(--color-info-border); }
 
 .controls {
@@ -171,7 +172,7 @@ select { height: 32px; }
   color: #ffffff;
 }
 .btn-danger:hover { opacity: 0.9; color: #ffffff; }
-.btn-sm { height: 24px; padding: 0 8px; font-size: 12px; }
+.btn-sm { height: 26px; padding: 0 10px; font-size: 12px; }
 
 .container {
   max-width: 1360px;
@@ -396,11 +397,6 @@ tr.needs-human-row:hover td { background: #ffe4e0; }
   word-break: break-word;
   overflow-wrap: anywhere;
 }
-.btn-sm {
-  height: 26px;
-  padding: 0 10px;
-  font-size: 12px;
-}
 .run-activity-bar {
   margin-top: 8px;
   display: flex;
@@ -601,7 +597,7 @@ details > summary {
 }
 .error-msg {
   display: none;
-  color: #cf1322;
+  color: var(--color-error-text);
   font-size: 12px;
 }
 :is(textarea:user-invalid, textarea.user-invalid-fallback) + .error-msg {
@@ -649,4 +645,37 @@ dialog::backdrop {
   flex-wrap: wrap;
 }
 .banner.show { display: flex; }
+.banner-actions {
+  display: flex;
+  gap: 8px;
+}
+.dialog-title {
+  font-size: 18px;
+  margin: 0 0 8px 0;
+}
+.dialog-body {
+  margin: 0;
+  color: var(--color-text-secondary);
+}
+.change-id-inline {
+  margin-left: 6px;
+}
+.thread-triage-note {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+.status-note {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+.diff-notice {
+  padding: 8px 12px;
+  color: var(--color-text-secondary);
+}
+.muted { color: var(--color-text-secondary); }
+.text-error { color: var(--color-error-text); }
+.mt-sm { margin-top: 8px; }
+.mt-md { margin-top: 12px; }
+.mt-lg { margin-top: 16px; }
 [hidden] { display: none !important; }

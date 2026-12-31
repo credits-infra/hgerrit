@@ -44,7 +44,7 @@
   <main class="container">
     <div id="cross-repo-banner" class="banner tag-error" role="status">
       <span id="cross-repo-text"></span>
-      <div style="display: flex; gap: 8px;">
+      <div class="banner-actions">
         <a id="cross-repo-jump" href="#/" class="btn btn-sm btn-danger">Inspect</a>
         <button id="cross-repo-dismiss" type="button" class="btn btn-sm">Dismiss</button>
       </div>
@@ -104,16 +104,16 @@
         </section>
       </div>
 
-      <section class="card" aria-labelledby="threads-heading" style="margin-top: 16px;">
+      <section class="card mt-lg" aria-labelledby="threads-heading">
         <h2 id="threads-heading" class="card-title">Review Threads</h2>
         <div id="unresolved-threads" class="thread-list"></div>
-        <details id="resolved-details" style="margin-top: 12px;">
+        <details id="resolved-details" class="mt-md">
           <summary id="resolved-summary">Resolved Threads (0)</summary>
-          <div id="resolved-threads" class="thread-list" style="margin-top: 8px;"></div>
+          <div id="resolved-threads" class="thread-list mt-sm"></div>
         </details>
       </section>
 
-      <section class="card" aria-labelledby="diff-heading" style="margin-top: 16px;">
+      <section class="card mt-lg" aria-labelledby="diff-heading">
         <h2 id="diff-heading" class="card-title">Patchset Diff</h2>
         <div id="diff-container"></div>
       </section>
@@ -135,8 +135,8 @@
   </footer>
 
   <dialog id="confirm-dialog" aria-labelledby="confirm-title">
-    <h1 id="confirm-title" style="font-size: 18px; margin: 0 0 8px 0;">Confirm Human-Override</h1>
-    <p id="confirm-body" style="margin: 0; color: var(--color-text-secondary);"></p>
+    <h1 id="confirm-title" class="dialog-title">Confirm Human-Override</h1>
+    <p id="confirm-body" class="dialog-body"></p>
     <form method="dialog" class="dialog-actions">
       <button value="cancel" class="btn" autofocus>Cancel</button>
       <button id="confirm-submit" value="confirm" class="btn btn-primary">Confirm</button>

@@ -12,7 +12,7 @@ function effectiveDiffFormat() {
 
 function renderDiffTextInto(targetEl, diffText, drawFileList) {
   if (!diffText) {
-    targetEl.innerHTML = '<div style="padding: 8px 12px; color: var(--color-text-secondary);">Empty diff (binary file or metadata-only change).</div>';
+    targetEl.innerHTML = '<div class="diff-notice">Empty diff (binary file or metadata-only change).</div>';
     return;
   }
   if (window.Diff2HtmlUI) {
@@ -36,19 +36,19 @@ export async function loadDiff() {
   const fromPS = document.getElementById('from-ps').value || '0';
   const toPS = document.getElementById('to-ps').value || '0';
   const container = document.getElementById('diff-container');
-  container.innerHTML = '<div style="color: var(--color-text-secondary);">Loading diff...</div>';
+  container.innerHTML = '<div class="muted">Loading diff...</div>';
   let data;
   try {
     data = await fetchJSON(`${apiBase()}/diff?from=${fromPS}&to=${toPS}&stats_only=1`);
   } catch (err) {
     if (reqSeq !== state.diffRequestSeq || reqRepo !== state.activeRepoID || reqChange !== state.activeChangeID) return;
-    container.innerHTML = `<div style="color: #cf1322;">Failed to load diff: ${escapeHTML(err.message)}</div>`;
+    container.innerHTML = `<div class="text-error">Failed to load diff: ${escapeHTML(err.message)}</div>`;
     return;
   }
   if (reqSeq !== state.diffRequestSeq || reqRepo !== state.activeRepoID || reqChange !== state.activeChangeID) return;
   const stats = data.stats || [];
   if (stats.length === 0) {
-    container.innerHTML = '<div style="color: var(--color-text-secondary);">No diff available for selected patchsets.</div>';
+    container.innerHTML = '<div class="muted">No diff available for selected patchsets.</div>';
     return;
   }
 
@@ -89,7 +89,7 @@ export async function loadDiff() {
       </div>
     </div>
     <div id="diff-file-list" class="diff-file-list">${fileCardsHTML}</div>
-    <div id="diff-all-box" class="diff-render-box" style="margin-top: 12px;" hidden></div>
+    <div id="diff-all-box" class="diff-render-box mt-md" hidden></div>
   `;
 
   const fileDiffCache = new Map();
@@ -108,12 +108,12 @@ export async function loadDiff() {
     btn.setAttribute('aria-expanded', 'true');
 
     if (!fileDiffCache.has(filePath)) {
-      box.innerHTML = '<div style="padding: 8px 12px; color: var(--color-text-secondary);">Loading diff...</div>';
+      box.innerHTML = '<div class="diff-notice">Loading diff...</div>';
       try {
         const res = await fetchJSON(`${apiBase()}/diff?from=${fromPS}&to=${toPS}&file=${encodeURIComponent(filePath)}`);
         fileDiffCache.set(filePath, res.diff || '');
       } catch (err) {
-        box.innerHTML = `<div style="padding: 8px 12px; color: #cf1322;">Failed to load diff: ${escapeHTML(err.message)}</div>`;
+        box.innerHTML = `<div class="diff-notice text-error">Failed to load diff: ${escapeHTML(err.message)}</div>`;
         return;
       }
     }
@@ -138,13 +138,13 @@ export async function loadDiff() {
     allBox.hidden = false;
     loadAllBtn.textContent = 'Hide All Diffs';
     if (!allLoaded) {
-      allBox.innerHTML = '<div style="padding: 8px 12px; color: var(--color-text-secondary);">Loading full diff...</div>';
+      allBox.innerHTML = '<div class="diff-notice">Loading full diff...</div>';
       try {
         const res = await fetchJSON(`${apiBase()}/diff?from=${fromPS}&to=${toPS}`);
         fullDiffText = res.diff || '';
         allLoaded = true;
       } catch (err) {
-        allBox.innerHTML = `<div style="padding: 8px 12px; color: #cf1322;">Failed to load diff: ${escapeHTML(err.message)}</div>`;
+        allBox.innerHTML = `<div class="diff-notice text-error">Failed to load diff: ${escapeHTML(err.message)}</div>`;
         return;
       }
     }

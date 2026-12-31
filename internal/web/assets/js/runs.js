@@ -140,7 +140,7 @@ export function renderRuns(detail) {
 
   if (runs.length === 0) {
     stopRunDurationTimer();
-    container.innerHTML = '<div style="color: var(--color-text-secondary);">No subprocess runs recorded yet.</div>';
+    container.innerHTML = '<div class="muted">No subprocess runs recorded yet.</div>';
     return;
   }
 
@@ -297,8 +297,7 @@ export function renderRunDrawer(card, key, psNum, actor) {
 
   if (stream.stepOrder.length === 0) {
     const empty = document.createElement('div');
-    empty.style.fontSize = '12px';
-    empty.style.color = 'var(--color-text-secondary)';
+    empty.className = 'status-note';
     empty.textContent = stream.hydrated
       ? 'No structured steps detected; switch to Raw Log.'
       : 'Loading steps...';

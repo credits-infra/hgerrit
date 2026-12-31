@@ -52,7 +52,7 @@ export function renderChangesTable() {
   document.getElementById('changes-count').textContent = String(filtered.length);
 
   if (filtered.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="7" style="color: var(--color-text-secondary);">No matching changes found.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="muted">No matching changes found.</td></tr>';
     return;
   }
 
@@ -73,7 +73,7 @@ export function renderChangesTable() {
     return `<tr class="change-row ${isNH ? 'needs-human-row' : ''}" data-href="${hash}">
       <td data-label="Subject / ID">
         <a class="subject-link" href="${hash}">${escapeHTML(c.title)}</a>
-        <span class="mono" style="color: var(--color-text-secondary); margin-left: 6px;">${escapeHTML(c.change_id)}</span>
+        <span class="mono muted change-id-inline">${escapeHTML(c.change_id)}</span>
       </td>
       <td data-label="Repo" class="mono">${escapeHTML(c.repo_name)}</td>
       <td data-label="Status"><span class="${stateTagClass(c.state)}">${escapeHTML(statusLabel)}</span></td>
@@ -185,11 +185,11 @@ function renderThreadCard(t, isResolved) {
   const repliesHTML = (t.replies || []).map((rep) => `
     <div class="reply-box">
       <strong>${escapeHTML(rep.author)}</strong> (${escapeHTML(rep.role)}): ${escapeHTML(rep.body)}
-      ${rep.counterexample ? `<div class="mono" style="color: #cf1322;">Counterexample: ${escapeHTML(rep.counterexample)}</div>` : ''}
+      ${rep.counterexample ? `<div class="mono text-error">Counterexample: ${escapeHTML(rep.counterexample)}</div>` : ''}
     </div>
   `).join('');
   const triageNote = t.triage_decision
-    ? `<div style="margin-top: 6px; font-size: 12px; color: var(--color-text-secondary);">Triage: <strong>${escapeHTML(t.triage_decision)}</strong> ${escapeHTML(t.triage_rationale)} ${t.triage_evidence ? '(Evidence: ' + escapeHTML(t.triage_evidence) + ')' : ''}</div>`
+    ? `<div class="thread-triage-note">Triage: <strong>${escapeHTML(t.triage_decision)}</strong> ${escapeHTML(t.triage_rationale)} ${t.triage_evidence ? '(Evidence: ' + escapeHTML(t.triage_evidence) + ')' : ''}</div>`
     : '';
   return `<article class="thread-item ${isResolved ? 'resolved' : 'unresolved'}">
     <div class="thread-head">
@@ -219,7 +219,7 @@ export function renderThreads(detail) {
 
   unresolvedEl.innerHTML = unresolved.length
     ? unresolved.map((t) => renderThreadCard(t, false)).join('')
-    : '<div style="color: var(--color-text-secondary);">No unresolved threads.</div>';
+    : '<div class="muted">No unresolved threads.</div>';
   resolvedSummary.textContent = `Resolved Threads (${resolved.length})`;
   resolvedEl.innerHTML = resolved.map((t) => renderThreadCard(t, true)).join('');
 }
