@@ -62,6 +62,7 @@ export function parseHashRoute() {
   if (m) {
     return { repoID: decodeURIComponent(m[1]), changeID: decodeURIComponent(m[2]) };
   }
+  if (hash) return null;
   const qRepo = params.get('repo') || '';
   const qChange = params.get('change') || '';
   if (qRepo && qChange) {

@@ -50,6 +50,7 @@ const announcer = document.createElement('div');
 announcer.setAttribute('aria-live', 'polite');
 announcer.className = 'visually-hidden';
 document.body.appendChild(announcer);
+let pendingDiffReload = false;
 
 async function loadHomeChanges() {
   const reqSeq = ++state.detailRequestSeq;
@@ -75,6 +76,7 @@ async function loadHomeChanges() {
 
 async function loadDetail(reloadDiff = false) {
   if (!state.activeRepoID || !state.activeChangeID) return;
+  if (reloadDiff) pendingDiffReload = true;
   const reqSeq = ++state.detailRequestSeq;
   const reqRepo = state.activeRepoID;
   const reqChange = state.activeChangeID;
@@ -107,7 +109,8 @@ async function loadDetail(reloadDiff = false) {
   renderVotes(detail, loadDetail);
   renderRuns(detail);
   renderThreads(detail);
-  if (reloadDiff) {
+  if (reloadDiff || pendingDiffReload) {
+    pendingDiffReload = false;
     await loadDiff();
   }
 }
@@ -205,6 +208,7 @@ async function navigate() {
   if (route) {
     if (route.repoID !== state.activeRepoID || route.changeID !== state.activeChangeID) {
       state.canWrite = false;
+      pendingDiffReload = true;
       clearDetailView('Loading...');
     }
     state.activeRepoID = route.repoID;
@@ -212,6 +216,7 @@ async function navigate() {
     await loadDetail(true);
   } else {
     state.canWrite = false;
+    pendingDiffReload = false;
     state.activeRepoID = '';
     state.activeChangeID = '';
     state.lastHeaderChangeKey = '';

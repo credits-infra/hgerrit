@@ -24,7 +24,7 @@ import (
 	"github.com/endcredits/hgerrit/internal/runner"
 )
 
-func TestEmbeddedOfflineAssetsAndNoExternalCDN(t *testing.T) {
+func TestEmbeddedAssetsAndAllowedExternalURLs(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
