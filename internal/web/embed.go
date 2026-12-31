@@ -6,7 +6,7 @@ import (
 	"net/http"
 )
 
-//go:embed assets/*
+//go:embed assets
 var embeddedAssets embed.FS
 
 func newAssetsHandler() (indexHTML []byte, assetFS http.Handler) {

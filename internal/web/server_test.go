@@ -50,8 +50,8 @@ func TestEmbeddedOfflineAssetsAndNoExternalCDN(t *testing.T) {
 		t.Fatalf("expected 200 on /, got %d", resp.StatusCode)
 	}
 	html := string(htmlBytes)
-	if !strings.Contains(html, "/assets/diff2html.min.js") || !strings.Contains(html, "/assets/diff2html.min.css") {
-		t.Fatal("expected offline diff2html asset references in index.html")
+	if !strings.Contains(html, "/assets/diff2html.min.js") || !strings.Contains(html, "/assets/diff2html.min.css") || !strings.Contains(html, "/assets/app.css") {
+		t.Fatal("expected offline asset references in index.html")
 	}
 	if strings.Contains(html, "http://") || strings.Contains(html, "https://") {
 		t.Fatal("index.html must not contain external http:// or https:// URLs")
@@ -62,17 +62,29 @@ func TestEmbeddedOfflineAssetsAndNoExternalCDN(t *testing.T) {
 		}
 	}
 
-	for _, asset := range []string{"/assets/diff2html.min.css", "/assets/diff2html.min.js"} {
-		aResp, err := http.Get(baseURL + asset)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, _ := io.ReadAll(aResp.Body)
-		aResp.Body.Close()
-		if aResp.StatusCode != http.StatusOK || len(body) == 0 {
-			t.Fatalf("expected non-empty 200 for %s, got status=%d len=%d", asset, aResp.StatusCode, len(body))
+	for _, asset := range []string{"/assets/app.css", "/assets/diff2html.min.css", "/assets/diff2html.min.js"} {
+		body := fetchAssetText(t, baseURL+asset)
+		if asset == "/assets/app.css" && (strings.Contains(body, "http://") || strings.Contains(body, "https://")) {
+			t.Fatalf("%s must not contain external http:// or https:// URLs", asset)
 		}
 	}
+}
+
+func fetchAssetText(t *testing.T, url string) string {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || len(body) == 0 {
+		t.Fatalf("expected non-empty 200 for %s, got status=%d len=%d", url, resp.StatusCode, len(body))
+	}
+	return string(body)
 }
 
 func initTestRepoDir(t *testing.T, dir string) {
@@ -556,16 +568,12 @@ func TestDaemonServerOnDemandDiffMCPMountAndAssetChecks(t *testing.T) {
 	}
 
 	// 4. Embedded UI checks: hides subagent runs, uses stats_only + per-file diff, 2:1 grid, detail/diff seq, runStreams pruning.
-	rootResp, err := http.Get(baseURL + "/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	htmlBytes, _ := io.ReadAll(rootResp.Body)
-	rootResp.Body.Close()
-	html := string(htmlBytes)
+	html := fetchAssetText(t, baseURL+"/")
+	css := fetchAssetText(t, baseURL+"/assets/app.css")
+	combined := html + "\n" + css
 	for _, want := range []string{`r.driver !== 'subagent'`, `stats_only=1`, `toggle-file-diff-btn`, `overflow-x: auto`, `min-width: 0`, `lastHeaderChangeKey`, `minmax(0, 2fr) minmax(0, 1fr)`, `votes-table`, `detailRequestSeq`, `diffRequestSeq`, `runStreams.clear()`} {
-		if !strings.Contains(html, want) {
-			t.Fatalf("embedded index.html missing expected UI behavior %q", want)
+		if !strings.Contains(combined, want) {
+			t.Fatalf("embedded UI assets missing expected UI behavior %q", want)
 		}
 	}
 }
@@ -645,20 +653,15 @@ func TestServeChangeLogReturnsParsedJSONLStepsAndEmbeddedUIHasActivityBar(t *tes
 		t.Fatalf("unexpected parsed step: %+v", logResp.Steps[0])
 	}
 
-	rootResp, err := http.Get(baseURL + "/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	htmlBytes, _ := io.ReadAll(rootResp.Body)
-	rootResp.Body.Close()
-	html := string(htmlBytes)
+	html := fetchAssetText(t, baseURL+"/")
+	css := fetchAssetText(t, baseURL+"/assets/app.css")
 	for _, want := range []string{"Current running:", "run-toggle-btn", "run-activity-bar", "step-item", "updated_steps", "snapshotIsFresher", "rawStartBytes", "sliceUtf8Tail"} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("embedded index.html missing expected streaming UI marker %q", want)
 		}
 	}
 	for _, sel := range []string{".run-list", ".step-list"} {
-		block := extractCSSRuleBlock(t, html, sel)
+		block := extractCSSRuleBlock(t, css, sel)
 		for _, prop := range []string{"grid-template-columns: minmax(0, 1fr)", "min-width: 0"} {
 			if !strings.Contains(block, prop) {
 				t.Fatalf("CSS rule %s missing %q: %s", sel, prop, block)
@@ -666,7 +669,7 @@ func TestServeChangeLogReturnsParsedJSONLStepsAndEmbeddedUIHasActivityBar(t *tes
 		}
 	}
 	for _, sel := range []string{".run-card", ".run-drawer", ".run-drawer-body", ".step-item"} {
-		block := extractCSSRuleBlock(t, html, sel)
+		block := extractCSSRuleBlock(t, css, sel)
 		for _, prop := range []string{"min-width: 0", "max-width: 100%"} {
 			if !strings.Contains(block, prop) {
 				t.Fatalf("CSS rule %s missing %q: %s", sel, prop, block)
@@ -677,7 +680,7 @@ func TestServeChangeLogReturnsParsedJSONLStepsAndEmbeddedUIHasActivityBar(t *tes
 		}
 	}
 	for _, sel := range []string{".log-pre", ".step-body"} {
-		block := extractCSSRuleBlock(t, html, sel)
+		block := extractCSSRuleBlock(t, css, sel)
 		for _, prop := range []string{"max-width: 100%", "overflow-y: auto", "white-space: pre-wrap", "overflow-wrap: anywhere"} {
 			if !strings.Contains(block, prop) {
 				t.Fatalf("CSS rule %s missing %q: %s", sel, prop, block)
@@ -687,11 +690,11 @@ func TestServeChangeLogReturnsParsedJSONLStepsAndEmbeddedUIHasActivityBar(t *tes
 			t.Fatalf("CSS rule %s should not carry inert overflow-x: auto: %s", sel, block)
 		}
 	}
-	overrideForm := extractCSSRuleBlock(t, html, ".override-form")
+	overrideForm := extractCSSRuleBlock(t, css, ".override-form")
 	if !strings.Contains(overrideForm, "align-items: center") || strings.Contains(overrideForm, "align-items: flex-start") {
 		t.Fatalf("CSS rule .override-form should vertically center items: %s", overrideForm)
 	}
-	overrideActions := extractCSSRuleBlock(t, html, ".override-actions")
+	overrideActions := extractCSSRuleBlock(t, css, ".override-actions")
 	if !strings.Contains(overrideActions, "align-items: center") || strings.Contains(overrideActions, "padding-top: 2px") {
 		t.Fatalf("CSS rule .override-actions should center actions without top padding offset: %s", overrideActions)
 	}
@@ -728,22 +731,13 @@ func TestServeChangeLogReturnsParsedJSONLStepsAndEmbeddedUIHasActivityBar(t *tes
 	}
 }
 
-func extractCSSRuleBlock(t *testing.T, html, selector string) string {
+func extractCSSRuleBlock(t *testing.T, css, selector string) string {
 	t.Helper()
-	styleStart := strings.Index(html, "<style>")
-	if styleStart < 0 {
-		t.Fatal("missing <style> block in embedded index.html")
-	}
-	styleEnd := strings.Index(html[styleStart:], "</style>")
-	if styleEnd < 0 {
-		t.Fatal("unterminated <style> block in embedded index.html")
-	}
-	css := html[styleStart : styleStart+styleEnd]
 	offset := 0
 	for {
 		idx := strings.Index(css[offset:], selector)
 		if idx < 0 {
-			t.Fatalf("CSS selector %q not found in <style>", selector)
+			t.Fatalf("CSS selector %q not found in app.css", selector)
 		}
 		abs := offset + idx
 		if abs > 0 {
