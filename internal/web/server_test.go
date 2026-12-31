@@ -6,11 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -57,15 +60,12 @@ func TestEmbeddedOfflineAssetsAndNoExternalCDN(t *testing.T) {
 	if strings.Contains(html, "http://") || strings.Contains(html, "https://") {
 		t.Fatal("index.html must not contain external http:// or https:// URLs")
 	}
-	jsModules := []string{
-		"/assets/js/state.js",
-		"/assets/js/api.js",
-		"/assets/js/stream-state.js",
-		"/assets/js/diff.js",
-		"/assets/js/runs.js",
-		"/assets/js/views.js",
-		"/assets/js/app.js",
+	jsModules := embeddedJSModulePaths(t)
+	discovered := make(map[string]bool, len(jsModules))
+	for _, p := range jsModules {
+		discovered[p] = true
 	}
+	relativeImportRe := regexp.MustCompile(`(?m)(?:\bfrom\s+|\bimport\s+)['"](\.[^'"]+)['"]`)
 	var allJS strings.Builder
 	for _, asset := range append([]string{"/assets/app.css", "/assets/diff2html.min.css", "/assets/diff2html.min.js"}, jsModules...) {
 		body, contentType := fetchAssetWithType(t, baseURL+asset)
@@ -78,6 +78,12 @@ func TestEmbeddedOfflineAssetsAndNoExternalCDN(t *testing.T) {
 			if !strings.Contains(contentType, "javascript") {
 				t.Fatalf("expected javascript Content-Type for %s, got %q", asset, contentType)
 			}
+			for _, m := range relativeImportRe.FindAllStringSubmatch(body, -1) {
+				target := path.Clean(path.Join(path.Dir(asset), m[1]))
+				if !discovered[target] {
+					t.Fatalf("%s imports missing embedded module %q (resolved %q)", asset, m[1], target)
+				}
+			}
 		}
 	}
 	combinedHookText := html + "\n" + allJS.String()
@@ -86,6 +92,27 @@ func TestEmbeddedOfflineAssetsAndNoExternalCDN(t *testing.T) {
 			t.Fatalf("embedded UI assets missing expected multi-repo UI hook %q", needle)
 		}
 	}
+}
+
+func embeddedJSModulePaths(t *testing.T) []string {
+	t.Helper()
+	var paths []string
+	err := fs.WalkDir(embeddedAssets, "assets/js", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasSuffix(p, ".js") {
+			paths = append(paths, "/"+p)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk embedded assets/js: %v", err)
+	}
+	if len(paths) == 0 {
+		t.Fatal("expected at least one embedded JS module under assets/js")
+	}
+	return paths
 }
 
 func fetchAssetWithType(t *testing.T, url string) (string, string) {
@@ -595,7 +622,7 @@ func TestDaemonServerOnDemandDiffMCPMountAndAssetChecks(t *testing.T) {
 	html := fetchAssetText(t, baseURL+"/")
 	css := fetchAssetText(t, baseURL+"/assets/app.css")
 	var allJS strings.Builder
-	for _, p := range []string{"/assets/js/api.js", "/assets/js/state.js", "/assets/js/diff.js", "/assets/js/runs.js", "/assets/js/views.js", "/assets/js/app.js"} {
+	for _, p := range embeddedJSModulePaths(t) {
 		allJS.WriteString(fetchAssetText(t, baseURL+p))
 		allJS.WriteByte('\n')
 	}
