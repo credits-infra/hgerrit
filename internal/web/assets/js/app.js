@@ -8,6 +8,7 @@ import {
   reconcileRunCardAsRunning,
   renderRunDrawer,
   renderRuns,
+  stopRunDurationTimer,
   updateRunCardFromStream
 } from './runs.js';
 import { state } from './state.js';
@@ -86,6 +87,7 @@ function connectDaemonSSE() {
         }
       }
       updateRunCardFromStream(key, null);
+      loadDetail(false);
     } else {
       updateRunCardFromStream(key, data.updated_steps);
     }
@@ -134,6 +136,7 @@ async function navigate() {
   ++state.detailRequestSeq;
   ++state.diffRequestSeq;
   for (const s of state.runStreams.values()) clearHydrateRetryTimer(s);
+  stopRunDurationTimer();
   state.runStreams.clear();
   state.expandedRuns.clear();
   state.expandedSteps.clear();

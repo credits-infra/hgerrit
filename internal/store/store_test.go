@@ -102,3 +102,80 @@ func TestConcurrentImmediateTxWrites(t *testing.T) {
 		t.Fatalf("unexpected snapshot counts: changes=%d audits=%d", len(snap.Changes), len(snap.AuditLogs))
 	}
 }
+
+func TestUpsertReviewerRunRefreshesStartedAtOnlyWhenRunning(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	ctx := context.Background()
+	if _, err := s.CreateChange(ctx, Change{
+		ID:        "chg-run-ts",
+		Title:     "Run start timestamp test",
+		State:     "IN_REVIEW",
+		Round:     1,
+		CurrentPS: 1,
+		BaseRef:   "refs/hgerrit/chg-run-ts/base",
+		BaseSHA:   "abc123",
+		CreatedBy: "orch",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Initial RUNNING insert stores first started_at.
+	firstStart := "2026-12-31T01:00:00Z"
+	if _, err := s.UpsertReviewerRun(ctx, ReviewerRun{
+		ChangeID:  "chg-run-ts",
+		PSNum:     1,
+		Actor:     "pi",
+		Driver:    "exec",
+		Status:    "RUNNING",
+		StartedAt: firstStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Terminal DONE update preserves first started_at even if StartedAt is supplied.
+	if _, err := s.UpsertReviewerRun(ctx, ReviewerRun{
+		ChangeID:   "chg-run-ts",
+		PSNum:      1,
+		Actor:      "pi",
+		Driver:     "exec",
+		Status:     "DONE",
+		DurationMs: 5000,
+		StartedAt:  "2026-12-31T01:00:05Z",
+		FinishedAt: "2026-12-31T01:00:05Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := s.ListReviewerRuns(ctx, "chg-run-ts", 1)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("expected 1 run, got len=%d err=%v", len(runs), err)
+	}
+	if runs[0].StartedAt != firstStart || runs[0].DurationMs != 5000 || runs[0].Status != "DONE" {
+		t.Fatalf("terminal upsert must preserve started_at: got %+v", runs[0])
+	}
+
+	// 3. Rerun upsert with status=RUNNING refreshes started_at to the new attempt timestamp.
+	rerunStart := "2026-12-31T02:00:00Z"
+	if _, err := s.UpsertReviewerRun(ctx, ReviewerRun{
+		ChangeID:   "chg-run-ts",
+		PSNum:      1,
+		Actor:      "pi",
+		Driver:     "exec",
+		Status:     "RUNNING",
+		DurationMs: 0,
+		StartedAt:  rerunStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runs, err = s.ListReviewerRuns(ctx, "chg-run-ts", 1)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("expected 1 run after rerun, got len=%d err=%v", len(runs), err)
+	}
+	if runs[0].StartedAt != rerunStart || runs[0].DurationMs != 0 || runs[0].Status != "RUNNING" {
+		t.Fatalf("RUNNING rerun upsert must refresh started_at: got %+v", runs[0])
+	}
+}

@@ -14,6 +14,65 @@ import {
   shouldScheduleHydrateRetry
 } from './stream-state.js';
 
+let runDurationTimer = null;
+
+export function formatRunDuration(run, nowMs = Date.now()) {
+  const statusUpper = String(run?.status || '').toUpperCase();
+  if (statusUpper === 'RUNNING' && run?.started_at) {
+    const startedMs = Date.parse(run.started_at);
+    if (!Number.isNaN(startedMs)) {
+      return `${Math.floor(Math.max(0, nowMs - startedMs) / 1000)}s`;
+    }
+  }
+  const durationMs = Math.max(0, Number(run?.duration_ms) || 0);
+  return (durationMs / 1000).toFixed(1) + 's';
+}
+
+export function stopRunDurationTimer() {
+  if (runDurationTimer !== null) {
+    clearInterval(runDurationTimer);
+    runDurationTimer = null;
+  }
+}
+
+function refreshRunningDurations() {
+  const container = document.getElementById('runs-container');
+  if (!container) {
+    stopRunDurationTimer();
+    return;
+  }
+  const cards = container.querySelectorAll('.run-card[data-run-status="RUNNING"][data-started-at]');
+  let active = 0;
+  const nowMs = Date.now();
+  for (const card of cards) {
+    const startedAt = card.dataset.startedAt || '';
+    if (!startedAt || Number.isNaN(Date.parse(startedAt))) continue;
+    const tag = card.querySelector('.run-duration-tag');
+    if (tag) {
+      tag.textContent = formatRunDuration({ status: 'RUNNING', started_at: startedAt }, nowMs);
+      active += 1;
+    }
+  }
+  if (active === 0) {
+    stopRunDurationTimer();
+  }
+}
+
+function syncRunDurationTimer() {
+  const container = document.getElementById('runs-container');
+  const hasRunning = Boolean(container && [...container.querySelectorAll('.run-card[data-run-status="RUNNING"][data-started-at]')].some((card) => {
+    const startedAt = card.dataset.startedAt || '';
+    return startedAt && !Number.isNaN(Date.parse(startedAt));
+  }));
+  if (!hasRunning) {
+    stopRunDurationTimer();
+    return;
+  }
+  if (runDurationTimer === null) {
+    runDurationTimer = setInterval(refreshRunningDurations, 1000);
+  }
+}
+
 export function getOrCreateRunStream(key) {
   return getOrCreateStreamEntry(state.runStreams, key);
 }
@@ -80,6 +139,7 @@ export function renderRuns(detail) {
   const threads = detail.threads || [];
 
   if (runs.length === 0) {
+    stopRunDurationTimer();
     container.innerHTML = '<div style="color: var(--color-text-secondary);">No subprocess runs recorded yet.</div>';
     return;
   }
@@ -94,10 +154,11 @@ export function renderRuns(detail) {
     card.dataset.runStatus = statusUpper;
     card.dataset.psNum = String(r.ps_num);
     card.dataset.actor = r.actor;
+    card.dataset.startedAt = r.started_at || '';
 
     const vote = votes.find((v) => v.ps_num === r.ps_num && v.actor === r.actor);
     const threadCount = threads.filter((t) => t.ps_num === r.ps_num && t.author === r.actor).length;
-    const durSec = (r.duration_ms / 1000).toFixed(1) + 's';
+    const durSec = formatRunDuration(r);
 
     if (r.driver === 'verified' && statusUpper === 'DONE') {
       card.innerHTML = `
@@ -139,7 +200,7 @@ export function renderRuns(detail) {
           <span class="mono">PS${r.ps_num}</span>
           ${statusTag}
           ${scoreBadge}
-          <span class="tag">${durSec}</span>
+          <span class="tag run-duration-tag">${durSec}</span>
           ${r.driver !== 'verified' ? `<span class="tag">${threadCount} threads</span>` : ''}
         </div>
         <button type="button" class="btn btn-sm run-toggle-btn" aria-expanded="${isExpanded ? 'true' : 'false'}">${isExpanded ? 'Collapse' : 'Expand'}</button>
@@ -198,6 +259,7 @@ export function renderRuns(detail) {
 
     container.appendChild(card);
   }
+  syncRunDurationTimer();
 }
 
 export function renderRunDrawer(card, key, psNum, actor) {
@@ -254,18 +316,22 @@ export function renderRunDrawer(card, key, psNum, actor) {
 }
 
 export function reconcileRunCardAsRunning(card) {
-  if (!card || card.dataset.runStatus === 'RUNNING') return;
+  if (!card) return;
   card.dataset.runStatus = 'RUNNING';
+  card.dataset.startedAt = '';
   card.className = 'run-card running';
   const statusTag = card.querySelector('.run-status-tag');
   if (statusTag) {
     statusTag.className = 'tag tag-info run-status-tag';
     statusTag.textContent = 'RUNNING';
   }
+  const durTag = card.querySelector('.run-duration-tag');
+  if (durTag) durTag.textContent = '0.0s';
   const dotEl = card.querySelector('.activity-dot');
   if (dotEl) dotEl.className = 'activity-dot running';
   const labelEl = card.querySelector('.activity-label');
   if (labelEl) labelEl.textContent = 'Current running:';
+  syncRunDurationTimer();
 }
 
 export function updateRunCardFromStream(key, updatedSteps) {

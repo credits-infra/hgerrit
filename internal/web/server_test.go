@@ -930,13 +930,23 @@ func TestStreamStateMachineAndRerunLogTruncationBehavior(t *testing.T) {
 		t.Fatal("missing hydrateRunStream function in embedded runs.js")
 	}
 	hydrateBlock := strings.TrimPrefix(runsJS[hbIdx:heIdx], "export ")
+	const durBeginMarker = "export function formatRunDuration("
+	const durEndMarker = "export function stopRunDurationTimer("
+	dbIdx := strings.Index(runsJS, durBeginMarker)
+	deIdx := strings.Index(runsJS, durEndMarker)
+	if dbIdx < 0 || deIdx <= dbIdx {
+		t.Fatal("missing formatRunDuration function in embedded runs.js")
+	}
+	formatDurationBlock := strings.TrimPrefix(runsJS[dbIdx:deIdx], "export ")
 	for _, want := range []string{"ignoreBOM: true", "rawOverlapMatches", "applyLogChunkToStream", "applyHydrateSnapshotToStream", "resetRunStreamEpisode"} {
 		if !strings.Contains(smJS, want) {
 			t.Fatalf("stream-state.js missing %q", want)
 		}
 	}
-	if !strings.Contains(runsJS, "reconcileRunCardAsRunning") {
-		t.Fatal("embedded runs.js missing reconcileRunCardAsRunning")
+	for _, want := range []string{"reconcileRunCardAsRunning", "run-duration-tag", "stopRunDurationTimer"} {
+		if !strings.Contains(runsJS, want) {
+			t.Fatalf("embedded runs.js missing %q", want)
+		}
 	}
 
 	if nodePath, err := exec.LookPath("node"); err == nil {
@@ -1232,6 +1242,18 @@ const applyLogChunkToStream = (stream, data, key) => applyLogChunkEntry(stream, 
     global.clearTimeout = savedClearTimeout;
   }
 })().catch((err) => { console.error(err); process.exit(1); });
+
+// 11. Running run cards display live elapsed seconds from started_at; finished runs keep duration_ms
+{
+  ` + formatDurationBlock + `
+  const base = Date.parse('2026-12-31T02:00:00.000Z');
+  assert.equal(formatRunDuration({ status: 'RUNNING', duration_ms: 0, started_at: '2026-12-31T02:00:00.000Z' }, base + 12900), '12s');
+  assert.equal(formatRunDuration({ status: 'RUNNING', duration_ms: 0, started_at: '2026-12-31T02:00:05.000Z' }, base), '0s');
+  assert.equal(formatRunDuration({ status: 'RUNNING', duration_ms: 0, started_at: '' }, base), '0.0s');
+  assert.equal(formatRunDuration({ status: 'RUNNING', duration_ms: 0, started_at: 'not-a-date' }, base), '0.0s');
+  assert.equal(formatRunDuration({ status: 'DONE', duration_ms: 42100, started_at: '2026-12-31T02:00:00.000Z' }, base + 99000), '42.1s');
+  assert.equal(formatRunDuration({ status: 'FAILED', duration_ms: 3500, started_at: '2026-12-31T02:00:00.000Z' }, base + 99000), '3.5s');
+}
 `
 		cmd := exec.Command(nodePath, "--input-type=module", "-e", jsTest)
 		out, err := cmd.CombinedOutput()

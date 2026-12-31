@@ -476,6 +476,7 @@ func (s *Store) UpsertReviewerRun(ctx context.Context, r ReviewerRun) (ReviewerR
 			   duration_ms = excluded.duration_ms,
 			   log_path = excluded.log_path,
 			   skipped = excluded.skipped,
+			   started_at = CASE WHEN excluded.status = 'RUNNING' THEN excluded.started_at ELSE reviewer_runs.started_at END,
 			   finished_at = excluded.finished_at`,
 			r.ChangeID, r.PSNum, r.Actor, r.Driver, r.Status, r.ExitCode, r.DurationMs, r.LogPath, skippedInt, r.StartedAt, r.FinishedAt,
 		)
