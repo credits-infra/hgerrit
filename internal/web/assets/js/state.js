@@ -15,5 +15,6 @@ export const state = {
   runStreams: new Map(),
   expandedRuns: new Set(),
   expandedSteps: new Set(),
+  expandedVotes: new Set(),
   runViewModes: new Map()
 };

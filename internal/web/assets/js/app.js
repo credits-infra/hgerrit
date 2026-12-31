@@ -203,6 +203,7 @@ async function navigate() {
   state.runStreams.clear();
   state.expandedRuns.clear();
   state.expandedSteps.clear();
+  state.expandedVotes.clear();
   state.runViewModes.clear();
   const route = parseHashRoute();
   if (route) {

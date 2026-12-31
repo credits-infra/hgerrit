@@ -447,6 +447,35 @@ tr.needs-human-row:hover td { filter: brightness(0.97); }
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+.vote-note-wrap {
+  max-width: 78ch;
+}
+.vote-note {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.vote-note.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+.vote-note-toggle {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 2px 0;
+  margin-top: 4px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--md-sys-color-primary);
+  cursor: pointer;
+}
+.vote-note-toggle:hover {
+  text-decoration: underline;
+}
 .subject-link {
   color: var(--md-sys-color-on-surface);
   font-weight: 600;

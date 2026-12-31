@@ -186,14 +186,23 @@ export function renderVotes(detail, onReloadDetail) {
   const runs = detail.reviewer_runs || [];
   const currentPS = detail.change.current_ps;
 
+  const targetRepo = state.activeRepoID;
+  const targetChange = state.activeChangeID;
+  const targetBaseURL = apiBase();
   const rows = [];
   for (const v of votes) {
+    const voteKey = `${targetRepo}:${targetChange}:${v.ps_num}:${v.actor}:${v.axis}`;
+    const isExpanded = state.expandedVotes.has(voteKey);
     rows.push(`<tr>
       <td class="mono">PS${v.ps_num}</td>
       <td class="mono">${escapeHTML(v.actor)}</td>
       <td>${escapeHTML(v.axis)}</td>
       <td><span class="${scoreTagClass(v.score)}">${formatSignedScore(v.score)}</span></td>
-      <td>${escapeHTML(v.description)}</td>
+      <td>
+        <div class="vote-note-wrap">
+          <div class="vote-note${isExpanded ? '' : ' clamped'}" data-vote-key="${escapeHTML(voteKey)}">${escapeHTML(v.description)}</div>
+        </div>
+      </td>
       <td></td>
     </tr>`);
   }
@@ -214,9 +223,30 @@ export function renderVotes(detail, onReloadDetail) {
     }
   }
   tbody.innerHTML = rows.join('') || '<tr><td colspan="6">No votes recorded yet.</td></tr>';
-  const targetRepo = state.activeRepoID;
-  const targetChange = state.activeChangeID;
-  const targetBaseURL = apiBase();
+  tbody.querySelectorAll('.vote-note').forEach((noteEl) => {
+    const voteKey = noteEl.dataset.voteKey;
+    const isExpanded = state.expandedVotes.has(voteKey);
+    if (!isExpanded && noteEl.scrollHeight <= noteEl.clientHeight + 1) return;
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'vote-note-toggle';
+    toggleBtn.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
+    toggleBtn.textContent = isExpanded ? 'Show less' : 'Show more';
+    toggleBtn.addEventListener('click', () => {
+      if (state.activeRepoID !== targetRepo || state.activeChangeID !== targetChange) return;
+      const nextExpanded = !state.expandedVotes.has(voteKey);
+      if (nextExpanded) {
+        state.expandedVotes.add(voteKey);
+      } else {
+        state.expandedVotes.delete(voteKey);
+      }
+      noteEl.classList.toggle('clamped', !nextExpanded);
+      toggleBtn.setAttribute('aria-expanded', nextExpanded ? 'true' : 'false');
+      toggleBtn.textContent = nextExpanded ? 'Show less' : 'Show more';
+    });
+    noteEl.parentElement.appendChild(toggleBtn);
+  });
   tbody.querySelectorAll('.skip-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!targetRepo || !targetChange) return;
