@@ -10,7 +10,6 @@ export const state = {
   aggregatedChanges: [],
   searchQuery: '',
   sseSource: null,
-  pendingScore: 0,
   canWrite: false,
   selectedDiffFormat: 'line-by-line',
   runStreams: new Map(),

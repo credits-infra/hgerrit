@@ -70,6 +70,39 @@ export function parseHashRoute() {
   return null;
 }
 
+export function clearStatusBanner() {
+  const banner = document.getElementById('status-banner');
+  banner.className = 'banner tag-success';
+  document.getElementById('status-banner-text').textContent = '';
+}
+
+export function clearErrorBanner() {
+  const banner = document.getElementById('status-banner');
+  if (banner.classList.contains('tag-error')) {
+    clearStatusBanner();
+  }
+}
+
+export function showAppError(err) {
+  const msg = 'Error: ' + (err?.message || String(err));
+  const banner = document.getElementById('status-banner');
+  banner.className = 'banner tag-error show';
+  document.getElementById('status-banner-text').textContent = msg;
+
+  const badge = document.getElementById('mode-badge');
+  badge.className = 'tag tag-error';
+  badge.textContent = 'ERROR';
+
+  if (state.activeChangeID) {
+    const detailTitle = document.getElementById('detail-title');
+    if (detailTitle && !detailTitle.textContent.trim()) {
+      detailTitle.textContent = msg;
+    }
+  } else {
+    document.getElementById('page-title').textContent = msg;
+  }
+}
+
 export function setViewMode(isDetail, canWrite = false) {
   const showOverride = isDetail && Boolean(canWrite);
   document.body.classList.toggle('home-mode', !isDetail);

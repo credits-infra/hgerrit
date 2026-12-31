@@ -1,6 +1,14 @@
 // Application entrypoint: SSE wiring, navigation, search bindings, and bootstrap.
 
-import { apiBase, fetchJSON, parseHashRoute, setViewMode } from './api.js';
+import {
+  apiBase,
+  clearErrorBanner,
+  clearStatusBanner,
+  fetchJSON,
+  parseHashRoute,
+  setViewMode,
+  showAppError
+} from './api.js';
 import { loadDiff } from './diff.js';
 import {
   getOrCreateRunStream,
@@ -18,6 +26,7 @@ import {
   markStreamForTerminalCatchup
 } from './stream-state.js';
 import {
+  clearDetailView,
   renderChangesTable,
   renderDetailHeader,
   renderThreads,
@@ -35,39 +44,6 @@ function loadOptionalFonts() {
   link.referrerPolicy = 'no-referrer';
   link.dataset.hgerritFonts = '1';
   document.head.appendChild(link);
-}
-
-function clearStatusBanner() {
-  const banner = document.getElementById('status-banner');
-  banner.className = 'banner tag-success';
-  document.getElementById('status-banner-text').textContent = '';
-}
-
-function clearErrorBanner() {
-  const banner = document.getElementById('status-banner');
-  if (banner.classList.contains('tag-error')) {
-    clearStatusBanner();
-  }
-}
-
-function showAppError(err) {
-  const msg = 'Error: ' + (err?.message || String(err));
-  const banner = document.getElementById('status-banner');
-  banner.className = 'banner tag-error show';
-  document.getElementById('status-banner-text').textContent = msg;
-
-  const badge = document.getElementById('mode-badge');
-  badge.className = 'tag tag-error';
-  badge.textContent = 'ERROR';
-
-  if (state.activeChangeID) {
-    const detailTitle = document.getElementById('detail-title');
-    if (detailTitle && !detailTitle.textContent.trim()) {
-      detailTitle.textContent = msg;
-    }
-  } else {
-    document.getElementById('page-title').textContent = msg;
-  }
 }
 
 const announcer = document.createElement('div');
@@ -112,7 +88,12 @@ async function loadDetail(reloadDiff = false) {
   try {
     payload = await fetchJSON(apiBase());
   } catch (err) {
-    if (isCurrent()) showAppError(err);
+    if (isCurrent()) {
+      if (!document.getElementById('change-id-badge').textContent) {
+        clearDetailView('Unavailable.');
+      }
+      showAppError(err);
+    }
     return;
   }
   if (!isCurrent()) return;
@@ -224,7 +205,7 @@ async function navigate() {
   if (route) {
     if (route.repoID !== state.activeRepoID || route.changeID !== state.activeChangeID) {
       state.canWrite = false;
-      document.getElementById('detail-title').textContent = '';
+      clearDetailView('Loading...');
     }
     state.activeRepoID = route.repoID;
     state.activeChangeID = route.changeID;

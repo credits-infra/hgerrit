@@ -7,6 +7,7 @@ import {
   formatRelTime,
   formatSignedScore,
   scoreTagClass,
+  showAppError,
   stateTagClass,
   writeHeaders
 } from './api.js';
@@ -97,14 +98,56 @@ export function renderChangesTable() {
   });
 }
 
+export function clearDetailView(placeholderText = 'Loading...') {
+  document.getElementById('detail-title').textContent = '';
+  for (const id of ['repo-badge', 'change-id-badge', 'state-badge', 'round-badge']) {
+    const el = document.getElementById(id);
+    el.textContent = '';
+    el.hidden = true;
+  }
+  document.getElementById('from-ps').replaceChildren();
+  document.getElementById('to-ps').replaceChildren();
+
+  const votesBody = document.getElementById('votes-body');
+  const tr = document.createElement('tr');
+  const td = document.createElement('td');
+  td.colSpan = 6;
+  td.className = 'muted';
+  td.textContent = placeholderText;
+  tr.appendChild(td);
+  votesBody.replaceChildren(tr);
+
+  const runsEmpty = document.createElement('div');
+  runsEmpty.className = 'muted';
+  runsEmpty.textContent = placeholderText;
+  document.getElementById('runs-container').replaceChildren(runsEmpty);
+
+  const threadsEmpty = document.createElement('div');
+  threadsEmpty.className = 'muted';
+  threadsEmpty.textContent = placeholderText;
+  document.getElementById('unresolved-threads').replaceChildren(threadsEmpty);
+  document.getElementById('resolved-summary').textContent = 'Resolved Threads (0)';
+  document.getElementById('resolved-threads').replaceChildren();
+
+  const diffEmpty = document.createElement('div');
+  diffEmpty.className = 'muted';
+  diffEmpty.textContent = placeholderText;
+  document.getElementById('diff-container').replaceChildren(diffEmpty);
+}
+
 export function renderDetailHeader(detail, payload) {
   const ch = detail.change;
   document.getElementById('detail-title').textContent = ch.title;
-  document.getElementById('change-id-badge').textContent = ch.id;
+  const idBadge = document.getElementById('change-id-badge');
+  idBadge.textContent = ch.id;
+  idBadge.hidden = false;
   const st = document.getElementById('state-badge');
   st.textContent = ch.state;
   st.className = stateTagClass(ch.state);
-  document.getElementById('round-badge').textContent = `Round ${ch.round}/${detail.max_rounds}`;
+  st.hidden = false;
+  const roundBadge = document.getElementById('round-badge');
+  roundBadge.textContent = `Round ${ch.round}/${detail.max_rounds}`;
+  roundBadge.hidden = false;
 
   const rb = document.getElementById('repo-badge');
   rb.textContent = payload.repo_name || state.activeRepoID;
@@ -170,14 +213,15 @@ export function renderVotes(detail, onReloadDetail) {
     }
   }
   tbody.innerHTML = rows.join('') || '<tr><td colspan="6">No votes recorded yet.</td></tr>';
+  const targetRepo = state.activeRepoID;
+  const targetChange = state.activeChangeID;
+  const targetBaseURL = apiBase();
   tbody.querySelectorAll('.skip-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const targetRepo = state.activeRepoID;
-      const targetChange = state.activeChangeID;
-      const baseURL = apiBase();
       if (!targetRepo || !targetChange) return;
+      if (state.activeRepoID !== targetRepo || state.activeChangeID !== targetChange) return;
       try {
-        await fetchJSON(`${baseURL}/reviewer-skip`, {
+        await fetchJSON(`${targetBaseURL}/reviewer-skip`, {
           method: 'POST',
           headers: writeHeaders(),
           body: JSON.stringify({ actor: btn.dataset.actor })
@@ -186,7 +230,9 @@ export function renderVotes(detail, onReloadDetail) {
           await onReloadDetail(false);
         }
       } catch (err) {
-        alert(err.message);
+        if (state.activeRepoID === targetRepo && state.activeChangeID === targetChange) {
+          showAppError(err);
+        }
       }
     });
   });
@@ -353,7 +399,6 @@ export function setupOverrideDialog(announcer, onReloadDetail) {
       return;
     }
     const description = descInput.value.trim();
-    state.pendingScore = score;
     pendingOverride = {
       repoID: state.activeRepoID,
       changeID: state.activeChangeID,
@@ -398,7 +443,9 @@ export function setupOverrideDialog(announcer, onReloadDetail) {
         await onReloadDetail(false);
       }
     } catch (err) {
-      alert('Override failed: ' + err.message);
+      if (state.activeRepoID === target.repoID && state.activeChangeID === target.changeID) {
+        showAppError(new Error('Override failed: ' + err.message));
+      }
     }
   });
 }
