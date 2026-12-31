@@ -21,8 +21,8 @@
 
 | 路径 | 方法 | 说明 |
 | --- | --- | --- |
-| `/` | `GET` | 返回内嵌的单文件 Web 页面；携带有效 `?token=` 时下发 `hgerrit_session` Cookie 并返回 `302` 重定向 |
-| `/assets/*` | `GET` | 返回内嵌在二进制内的离线静态资源（`diff2html` 样式表与脚本） |
+| `/` | `GET` | 返回内嵌的 Web UI 页面壳；携带有效 `?token=` 时下发 `hgerrit_session` Cookie 并返回 `302` 重定向 |
+| `/assets/*` | `GET` | 返回内嵌在二进制内的离线静态资源（`app.css`、`js/` 目录下的 ES 模块，以及 `diff2html` 样式表与脚本） |
 | `/mcp/{role}/{actor}` | `POST`、`DELETE` | Streamable HTTP MCP 服务端点，供 Agent 按角色与工作目录访问（详见 [CLI 与 MCP 使用规范](cli-and-mcp.md)） |
 
 ### 多仓库数据与操作接口

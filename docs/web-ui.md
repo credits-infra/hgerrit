@@ -21,8 +21,8 @@ The `hgerrit` daemon embeds a loopback-only multi-repository Web UI for browsing
 
 | Path | Method | Description |
 | --- | --- | --- |
-| `/` | `GET` | Serves the embedded single-file Web UI; exchanges a valid `?token=` for an `hgerrit_session` cookie via `302` redirect |
-| `/assets/*` | `GET` | Serves embedded offline static assets (`diff2html` stylesheet and script) |
+| `/` | `GET` | Serves the embedded Web UI HTML shell; exchanges a valid `?token=` for an `hgerrit_session` cookie via `302` redirect |
+| `/assets/*` | `GET` | Serves embedded offline static assets (`app.css`, ES modules under `js/`, and `diff2html` stylesheet/script) |
 | `/mcp/{role}/{actor}` | `POST`, `DELETE` | Streamable HTTP MCP endpoints routed by role, actor, and `cwd` (see [CLI and MCP guide](cli-and-mcp.md)) |
 
 ### Multi-repository data and action routes

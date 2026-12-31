@@ -1,0 +1,193 @@
+// Application entrypoint: SSE wiring, navigation, search bindings, and bootstrap.
+
+import { apiBase, fetchJSON, parseHashRoute, setViewMode } from './api.js';
+import { loadDiff } from './diff.js';
+import {
+  getOrCreateRunStream,
+  hydrateRunStream,
+  reconcileRunCardAsRunning,
+  renderRunDrawer,
+  renderRuns,
+  updateRunCardFromStream
+} from './runs.js';
+import { state } from './state.js';
+import {
+  applyLogChunkToStream,
+  clearHydrateRetryTimer,
+  markStreamForTerminalCatchup
+} from './stream-state.js';
+import {
+  renderChangesTable,
+  renderDetailHeader,
+  renderThreads,
+  renderVotes,
+  setupOverrideDialog
+} from './views.js';
+
+const announcer = document.createElement('div');
+announcer.setAttribute('aria-live', 'polite');
+announcer.className = 'visually-hidden';
+document.body.appendChild(announcer);
+
+async function loadHomeChanges() {
+  const data = await fetchJSON('/api/changes');
+  state.aggregatedChanges = data.changes || [];
+  document.getElementById('page-title').textContent = 'Changes';
+  document.getElementById('mode-badge').textContent = 'DAEMON · MULTI-REPO';
+  setViewMode(false);
+  renderChangesTable();
+}
+
+async function loadDetail(reloadDiff = false) {
+  const reqSeq = ++state.detailRequestSeq;
+  const reqRepo = state.activeRepoID;
+  const reqChange = state.activeChangeID;
+  setViewMode(true);
+  const payload = await fetchJSON(apiBase());
+  if (reqSeq !== state.detailRequestSeq || reqRepo !== state.activeRepoID || reqChange !== state.activeChangeID) return;
+  const detail = payload.detail;
+  renderDetailHeader(detail, payload);
+  renderVotes(detail, loadDetail);
+  renderRuns(detail);
+  renderThreads(detail);
+  if (reloadDiff) {
+    await loadDiff();
+  }
+}
+
+function showCrossRepoAlert(repoID, repoName, changeID) {
+  if (state.activeRepoID === repoID && state.activeChangeID === changeID) return;
+  const banner = document.getElementById('cross-repo-banner');
+  document.getElementById('cross-repo-text').textContent =
+    `NEEDS_HUMAN escalation in ${repoName || repoID} (${changeID})`;
+  document.getElementById('cross-repo-jump').href =
+    `#/repo/${encodeURIComponent(repoID)}/change/${encodeURIComponent(changeID)}`;
+  banner.classList.add('show');
+}
+
+function connectDaemonSSE() {
+  if (state.sseSource) state.sseSource.close();
+  state.sseSource = new EventSource('/api/events');
+  state.sseSource.addEventListener('log', (e) => {
+    const ge = JSON.parse(e.data);
+    const ev = ge.event || {};
+    if (ge.repo_id !== state.activeRepoID || ev.change_id !== state.activeChangeID) return;
+    const key = `${ge.repo_id}:${ev.change_id}:${ev.patchset}:${ev.actor}`;
+    const data = ev.data || {};
+    const stream = getOrCreateRunStream(key);
+    const res = applyLogChunkToStream(stream, data, key, state.expandedSteps);
+    if (res.ignored) return;
+    if (res.episodeReset) {
+      const card = document.querySelector(`.run-card[data-run-key="${CSS.escape(key)}"]`);
+      if (card) {
+        reconcileRunCardAsRunning(card);
+        if (state.expandedRuns.has(key)) {
+          renderRunDrawer(card, key, ev.patchset, ev.actor);
+        }
+      }
+      updateRunCardFromStream(key, null);
+    } else {
+      updateRunCardFromStream(key, data.updated_steps);
+    }
+    if (res.scheduleHydrate) {
+      hydrateRunStream(ev.patchset, ev.actor, key);
+    }
+  });
+  for (const evType of ['state', 'vote', 'thread', 'patchset', 'run_status']) {
+    state.sseSource.addEventListener(evType, (e) => {
+      const ge = JSON.parse(e.data);
+      const ev = ge.event || {};
+      if (evType === 'run_status') {
+        const st = String(ev.data?.status || '').toUpperCase();
+        const k = `${ge.repo_id}:${ev.change_id}:${ev.patchset}:${ev.actor}`;
+        if (st === 'QUEUED' || st === 'RUNNING') {
+          clearHydrateRetryTimer(state.runStreams.get(k));
+          state.runStreams.delete(k);
+          state.runViewModes.delete(k);
+          const stepPrefix = `${k}::`;
+          for (const sk of [...state.expandedSteps]) {
+            if (sk.startsWith(stepPrefix)) state.expandedSteps.delete(sk);
+          }
+        } else if (ge.repo_id === state.activeRepoID && ev.change_id === state.activeChangeID) {
+          const stream = state.runStreams.get(k);
+          if (markStreamForTerminalCatchup(stream)) {
+            hydrateRunStream(ev.patchset, ev.actor, k);
+          }
+        }
+      }
+      if (evType === 'state' && ev.data?.state === 'NEEDS_HUMAN') {
+        showCrossRepoAlert(ge.repo_id, ge.repo_name, ev.change_id);
+      }
+      if (state.activeChangeID) {
+        if (ge.repo_id === state.activeRepoID && ev.change_id === state.activeChangeID) {
+          loadDetail(evType === 'patchset');
+        }
+      } else {
+        loadHomeChanges();
+      }
+    });
+  }
+}
+
+async function navigate() {
+  document.getElementById('status-banner').classList.remove('show');
+  ++state.detailRequestSeq;
+  ++state.diffRequestSeq;
+  for (const s of state.runStreams.values()) clearHydrateRetryTimer(s);
+  state.runStreams.clear();
+  state.expandedRuns.clear();
+  state.expandedSteps.clear();
+  state.runViewModes.clear();
+  const route = parseHashRoute();
+  if (route) {
+    state.activeRepoID = route.repoID;
+    state.activeChangeID = route.changeID;
+    await loadDetail(true);
+  } else {
+    state.activeRepoID = '';
+    state.activeChangeID = '';
+    state.lastHeaderChangeKey = '';
+    state.lastHeaderCurrentPS = 0;
+    await loadHomeChanges();
+  }
+}
+
+const searchEl = document.getElementById('search-input');
+const chips = [...document.querySelectorAll('.chip')];
+function applySearch(q, syncInput = true) {
+  state.searchQuery = q;
+  if (syncInput) searchEl.value = q;
+  chips.forEach((chip) => {
+    chip.classList.toggle('active', chip.dataset.query === q.trim());
+  });
+  renderChangesTable();
+}
+searchEl.addEventListener('input', () => applySearch(searchEl.value, false));
+chips.forEach((chip) => {
+  chip.addEventListener('click', () => applySearch(chip.dataset.query, true));
+});
+
+document.getElementById('back-home-btn').addEventListener('click', () => {
+  window.location.hash = '#/';
+});
+document.getElementById('home-refresh-btn').addEventListener('click', loadHomeChanges);
+document.getElementById('from-ps').addEventListener('change', loadDiff);
+document.getElementById('to-ps').addEventListener('change', loadDiff);
+document.getElementById('refresh-btn').addEventListener('click', () => loadDetail(true));
+document.getElementById('cross-repo-dismiss').addEventListener('click', () => {
+  document.getElementById('cross-repo-banner').classList.remove('show');
+});
+
+setupOverrideDialog(announcer, loadDetail);
+
+async function boot() {
+  const data = await fetchJSON('/api/changes');
+  state.aggregatedChanges = data.changes || [];
+  window.addEventListener('hashchange', navigate);
+  connectDaemonSSE();
+  await navigate();
+}
+
+boot().catch((err) => {
+  document.getElementById('page-title').textContent = 'Error: ' + err.message;
+});

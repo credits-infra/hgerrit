@@ -51,35 +51,44 @@ func TestEmbeddedOfflineAssetsAndNoExternalCDN(t *testing.T) {
 		t.Fatalf("expected 200 on /, got %d", resp.StatusCode)
 	}
 	html := string(htmlBytes)
-	if !strings.Contains(html, "/assets/diff2html.min.js") || !strings.Contains(html, "/assets/diff2html.min.css") || !strings.Contains(html, "/assets/app.css") {
+	if !strings.Contains(html, "/assets/diff2html.min.js") || !strings.Contains(html, "/assets/diff2html.min.css") || !strings.Contains(html, "/assets/app.css") || !strings.Contains(html, "/assets/js/app.js") {
 		t.Fatal("expected offline asset references in index.html")
 	}
 	if strings.Contains(html, "http://") || strings.Contains(html, "https://") {
 		t.Fatal("index.html must not contain external http:// or https:// URLs")
 	}
-	for _, needle := range []string{"/api/changes", "/api/events", "status:needs_human", "is:open", "matchesSearch", "credentials: 'same-origin'"} {
-		if !strings.Contains(html, needle) {
-			t.Fatalf("index.html missing expected multi-repo UI hook %q", needle)
-		}
+	jsModules := []string{
+		"/assets/js/state.js",
+		"/assets/js/api.js",
+		"/assets/js/stream-state.js",
+		"/assets/js/diff.js",
+		"/assets/js/runs.js",
+		"/assets/js/views.js",
+		"/assets/js/app.js",
 	}
-
-	for _, asset := range []string{"/assets/app.css", "/assets/js/stream-state.js", "/assets/diff2html.min.css", "/assets/diff2html.min.js"} {
-		body := fetchAssetText(t, baseURL+asset)
-		if (asset == "/assets/app.css" || asset == "/assets/js/stream-state.js") && (strings.Contains(body, "http://") || strings.Contains(body, "https://")) {
+	var allJS strings.Builder
+	for _, asset := range append([]string{"/assets/app.css", "/assets/diff2html.min.css", "/assets/diff2html.min.js"}, jsModules...) {
+		body, contentType := fetchAssetWithType(t, baseURL+asset)
+		if (asset == "/assets/app.css" || strings.HasPrefix(asset, "/assets/js/")) && (strings.Contains(body, "http://") || strings.Contains(body, "https://")) {
 			t.Fatalf("%s must not contain external http:// or https:// URLs", asset)
 		}
+		if strings.HasPrefix(asset, "/assets/js/") {
+			allJS.WriteString(body)
+			allJS.WriteByte('\n')
+			if !strings.Contains(contentType, "javascript") {
+				t.Fatalf("expected javascript Content-Type for %s, got %q", asset, contentType)
+			}
+		}
 	}
-	jsResp, err := http.Get(baseURL + "/assets/js/stream-state.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	jsResp.Body.Close()
-	if !strings.Contains(jsResp.Header.Get("Content-Type"), "javascript") {
-		t.Fatalf("expected javascript Content-Type for stream-state.js, got %q", jsResp.Header.Get("Content-Type"))
+	combinedHookText := html + "\n" + allJS.String()
+	for _, needle := range []string{"/api/changes", "/api/events", "status:needs_human", "is:open", "matchesSearch", "credentials: 'same-origin'"} {
+		if !strings.Contains(combinedHookText, needle) {
+			t.Fatalf("embedded UI assets missing expected multi-repo UI hook %q", needle)
+		}
 	}
 }
 
-func fetchAssetText(t *testing.T, url string) string {
+func fetchAssetWithType(t *testing.T, url string) (string, string) {
 	t.Helper()
 	resp, err := http.Get(url)
 	if err != nil {
@@ -93,7 +102,13 @@ func fetchAssetText(t *testing.T, url string) string {
 	if resp.StatusCode != http.StatusOK || len(body) == 0 {
 		t.Fatalf("expected non-empty 200 for %s, got status=%d len=%d", url, resp.StatusCode, len(body))
 	}
-	return string(body)
+	return string(body), resp.Header.Get("Content-Type")
+}
+
+func fetchAssetText(t *testing.T, url string) string {
+	t.Helper()
+	body, _ := fetchAssetWithType(t, url)
+	return body
 }
 
 func initTestRepoDir(t *testing.T, dir string) {
@@ -579,7 +594,12 @@ func TestDaemonServerOnDemandDiffMCPMountAndAssetChecks(t *testing.T) {
 	// 4. Embedded UI checks: hides subagent runs, uses stats_only + per-file diff, 2:1 grid, detail/diff seq, runStreams pruning.
 	html := fetchAssetText(t, baseURL+"/")
 	css := fetchAssetText(t, baseURL+"/assets/app.css")
-	combined := html + "\n" + css
+	var allJS strings.Builder
+	for _, p := range []string{"/assets/js/api.js", "/assets/js/state.js", "/assets/js/diff.js", "/assets/js/runs.js", "/assets/js/views.js", "/assets/js/app.js"} {
+		allJS.WriteString(fetchAssetText(t, baseURL+p))
+		allJS.WriteByte('\n')
+	}
+	combined := html + "\n" + css + "\n" + allJS.String()
 	for _, want := range []string{`r.driver !== 'subagent'`, `stats_only=1`, `toggle-file-diff-btn`, `overflow-x: auto`, `min-width: 0`, `lastHeaderChangeKey`, `minmax(0, 2fr) minmax(0, 1fr)`, `votes-table`, `detailRequestSeq`, `diffRequestSeq`, `runStreams.clear()`} {
 		if !strings.Contains(combined, want) {
 			t.Fatalf("embedded UI assets missing expected UI behavior %q", want)
@@ -665,7 +685,8 @@ func TestServeChangeLogReturnsParsedJSONLStepsAndEmbeddedUIHasActivityBar(t *tes
 	html := fetchAssetText(t, baseURL+"/")
 	css := fetchAssetText(t, baseURL+"/assets/app.css")
 	smJS := fetchAssetText(t, baseURL+"/assets/js/stream-state.js")
-	combined := html + "\n" + smJS
+	runsJS := fetchAssetText(t, baseURL+"/assets/js/runs.js")
+	combined := html + "\n" + smJS + "\n" + runsJS
 	for _, want := range []string{"Current running:", "run-toggle-btn", "run-activity-bar", "step-item", "updated_steps", "snapshotIsFresher", "rawStartBytes", "sliceUtf8Tail"} {
 		if !strings.Contains(combined, want) {
 			t.Fatalf("embedded UI assets missing expected streaming UI marker %q", want)
@@ -872,23 +893,23 @@ func TestStreamStateMachineAndRerunLogTruncationBehavior(t *testing.T) {
 		t.Fatalf("expected sanitized log=%q size=%d, got log=%q size=%d", wantInvalid, len(wantInvalid), snapInvalid.Log, snapInvalid.Size)
 	}
 
-	html := fetchAssetText(t, baseURL+"/")
+	runsJS := fetchAssetText(t, baseURL+"/assets/js/runs.js")
 	smJS := fetchAssetText(t, baseURL+"/assets/js/stream-state.js")
-	const hyBeginMarker = "async function hydrateRunStream("
-	const hyEndMarker = "async function loadRawLog("
-	hbIdx := strings.Index(html, hyBeginMarker)
-	heIdx := strings.Index(html, hyEndMarker)
+	const hyBeginMarker = "export async function hydrateRunStream("
+	const hyEndMarker = "export async function loadRawLog("
+	hbIdx := strings.Index(runsJS, hyBeginMarker)
+	heIdx := strings.Index(runsJS, hyEndMarker)
 	if hbIdx < 0 || heIdx <= hbIdx {
-		t.Fatal("missing hydrateRunStream function in embedded index.html")
+		t.Fatal("missing hydrateRunStream function in embedded runs.js")
 	}
-	hydrateBlock := html[hbIdx:heIdx]
+	hydrateBlock := strings.TrimPrefix(runsJS[hbIdx:heIdx], "export ")
 	for _, want := range []string{"ignoreBOM: true", "rawOverlapMatches", "applyLogChunkToStream", "applyHydrateSnapshotToStream", "resetRunStreamEpisode"} {
 		if !strings.Contains(smJS, want) {
 			t.Fatalf("stream-state.js missing %q", want)
 		}
 	}
-	if !strings.Contains(html, "reconcileRunCardAsRunning") {
-		t.Fatal("embedded index.html missing reconcileRunCardAsRunning")
+	if !strings.Contains(runsJS, "reconcileRunCardAsRunning") {
+		t.Fatal("embedded runs.js missing reconcileRunCardAsRunning")
 	}
 
 	if nodePath, err := exec.LookPath("node"); err == nil {
@@ -896,8 +917,12 @@ func TestStreamStateMachineAndRerunLogTruncationBehavior(t *testing.T) {
 		if err := os.WriteFile(smPath, []byte(smJS), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		// Use a .mjs temp file with a file:// URL so Node 18+ loads ESM regardless of package.json or cwd.
-		smURL := (&url.URL{Scheme: "file", Path: filepath.ToSlash(smPath)}).String()
+		// Normalize Windows drive paths to three-slash file:/// URLs for Node ESM import.
+		smSlash := filepath.ToSlash(smPath)
+		if !strings.HasPrefix(smSlash, "/") {
+			smSlash = "/" + smSlash
+		}
+		smURL := (&url.URL{Scheme: "file", Path: smSlash}).String()
 		smURLJSON, err := json.Marshal(smURL)
 		if err != nil {
 			t.Fatal(err)
@@ -1113,7 +1138,7 @@ const applyLogChunkToStream = (stream, data, key) => applyLogChunkEntry(stream, 
   global.clearTimeout = (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); };
   const apiBase = () => '/api';
   const document = { querySelector: () => null };
-  const expandedRuns = new Set();
+  const state = { runStreams, expandedRuns: new Set() };
   const CSS = { escape: (x) => x };
   const renderRunDrawer = () => {};
   const updateRunCardFromStream = () => {};

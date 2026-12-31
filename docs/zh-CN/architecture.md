@@ -13,7 +13,7 @@ cmd/hgerrit
   └── internal/cli            # CLI 客户端（通过 UDS 连接 Daemon，未启动时自动后台启动）
         └── internal/daemon   # 用户级常驻服务（RepoEngine 池、单写者锁、UDS RPC、全局事件中心）
               ├── internal/mcp      # Streamable HTTP MCP 服务（/mcp/{role}/{actor}，按 cwd 路由仓库）
-              ├── internal/web      # 本地 HTTP + SSE 服务与内嵌单文件前端页面
+              ├── internal/web      # 本地 HTTP + SSE 服务与内嵌前端页面（HTML 壳 + CSS + ES 模块）
               └── internal/actions  # 统一注册表（由 Struct Tag 生成 MCP Schema、CLI 参数与角色权限）
                     └── internal/core     # 状态机、双轴投票、防循环规则与信息隔离
                           ├── internal/config # YAML 配置加载、Actor 校验与模板替换
@@ -31,7 +31,7 @@ cmd/hgerrit
 | 持久化 | `modernc.org/sqlite` | 纯 Go SQLite 实现，无需 CGO，便于跨平台编译 |
 | 配置与终端 | `gopkg.in/yaml.v3`、`golang.org/x/term` | 解析配置文件，并在执行人工操作时校验真实交互式终端 |
 | 版本控制 | 宿主机 `git >= 2.20` | 通过底层 Plumbing 命令维护自定义引用与只读 Worktree |
-| 前端界面 | `//go:embed` 单文件 HTML + 离线 `diff2html` | 基于 Ant Design Design Tokens 与原生 Web API 构建，不发起外部网络请求 |
+| 前端界面 | `//go:embed` HTML 壳、CSS、原生 ES 模块 + 离线 `diff2html` | 基于 Ant Design Design Tokens 与原生 Web API 构建，不发起外部网络请求 |
 
 ## 运行时存储布局
 

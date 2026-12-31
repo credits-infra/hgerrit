@@ -13,7 +13,7 @@ cmd/hgerrit
   └── internal/cli            # CLI client (connects to the daemon over UDS and auto-starts it if stopped)
         └── internal/daemon   # User-level persistent service (RepoEngine pool, single-writer lock, UDS RPC, global event hub)
               ├── internal/mcp      # Streamable HTTP MCP handler (/mcp/{role}/{actor}, routes repositories by cwd)
-              ├── internal/web      # Local HTTP + SSE server and embedded single-file frontend UI
+              ├── internal/web      # Local HTTP + SSE server and embedded frontend UI (HTML shell + CSS + ES modules)
               └── internal/actions  # Unified registry (generates MCP schemas, CLI flags, and role checks from struct tags)
                     └── internal/core     # State machine, dual-axis voting, anti-loop rules, and visibility isolation
                           ├── internal/config # YAML config loading, actor validation, and template rendering
@@ -31,7 +31,7 @@ cmd/hgerrit
 | Persistence | `modernc.org/sqlite` | Pure-Go SQLite driver without CGO for straightforward cross-platform builds |
 | Config and terminal | `gopkg.in/yaml.v3`, `golang.org/x/term` | Parses YAML configuration and verifies an interactive TTY before running human-only commands |
 | Version control | Host `git >= 2.20` | Maintains custom refs and read-only worktrees via low-level Git plumbing commands |
-| Frontend UI | `//go:embed` single-file HTML + offline `diff2html` | Built with Ant Design design tokens and standard Web APIs; makes no external network requests |
+| Frontend UI | `//go:embed` HTML shell, CSS, native ES modules + offline `diff2html` | Built with Ant Design design tokens and standard Web APIs; makes no external network requests |
 
 ## Runtime storage layout
 
