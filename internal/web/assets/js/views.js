@@ -231,7 +231,7 @@ export function renderVotes(detail, onReloadDetail) {
         }
       } catch (err) {
         if (state.activeRepoID === targetRepo && state.activeChangeID === targetChange) {
-          showAppError(err);
+          showAppError(err, 'action');
         }
       }
     });
@@ -436,6 +436,7 @@ export function setupOverrideDialog(announcer, onReloadDetail) {
         ? `Human-Override applied (state: ${res.change.state}). Arbitration server has exited.`
         : `Human-Override applied (state: ${res.change.state}).`;
       document.getElementById('status-banner').className = 'banner tag-success show';
+      delete document.getElementById('status-banner').dataset.source;
       descInput.value = '';
       descInput.classList.remove('user-invalid-fallback');
       syncDescAria(false);
@@ -444,7 +445,7 @@ export function setupOverrideDialog(announcer, onReloadDetail) {
       }
     } catch (err) {
       if (state.activeRepoID === target.repoID && state.activeChangeID === target.changeID) {
-        showAppError(new Error('Override failed: ' + err.message));
+        showAppError(new Error('Override failed: ' + err.message), 'action');
       }
     }
   });

@@ -74,21 +74,25 @@ export function parseHashRoute() {
 export function clearStatusBanner() {
   const banner = document.getElementById('status-banner');
   banner.className = 'banner tag-success';
+  delete banner.dataset.source;
   document.getElementById('status-banner-text').textContent = '';
 }
 
 export function clearErrorBanner() {
   const banner = document.getElementById('status-banner');
-  if (banner.classList.contains('tag-error')) {
+  if (banner.classList.contains('tag-error') && banner.dataset.source === 'load') {
     clearStatusBanner();
   }
 }
 
-export function showAppError(err) {
+export function showAppError(err, source = 'load') {
   const msg = 'Error: ' + (err?.message || String(err));
   const banner = document.getElementById('status-banner');
   banner.className = 'banner tag-error show';
+  banner.dataset.source = source;
   document.getElementById('status-banner-text').textContent = msg;
+
+  if (source !== 'load') return;
 
   const badge = document.getElementById('mode-badge');
   badge.className = 'tag tag-error';
