@@ -11,7 +11,10 @@ function effectiveDiffFormat() {
 }
 
 function renderNotice(targetEl, message, className = 'diff-notice') {
-  targetEl.innerHTML = `<div class="${className}">${escapeHTML(message)}</div>`;
+  const div = document.createElement('div');
+  div.className = className;
+  div.textContent = message;
+  targetEl.replaceChildren(div);
 }
 
 function renderDiffTextInto(targetEl, diffText, drawFileList) {
@@ -35,14 +38,16 @@ function renderDiffTextInto(targetEl, diffText, drawFileList) {
 
 async function fetchAndRenderDiff(box, url, loadingText, drawFileList, onLoaded) {
   renderNotice(box, loadingText);
+  let res;
   try {
-    const res = await fetchJSON(url);
-    const diffText = res.diff || '';
-    onLoaded(diffText);
-    renderDiffTextInto(box, diffText, drawFileList);
+    res = await fetchJSON(url);
   } catch (err) {
     renderNotice(box, `Failed to load diff: ${err.message}`, 'diff-notice text-error');
+    return;
   }
+  const diffText = res.diff || '';
+  onLoaded(diffText);
+  renderDiffTextInto(box, diffText, drawFileList);
 }
 
 export async function loadDiff() {
