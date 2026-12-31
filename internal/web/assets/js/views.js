@@ -180,6 +180,77 @@ export function renderDetailHeader(detail, payload) {
   }
 }
 
+let voteNoteResizeObserver = null;
+let lastVotesWidth = 0;
+let voteNoteFontListenerBound = false;
+
+function syncVoteNoteToggles() {
+  const tbody = document.getElementById('votes-body');
+  if (!tbody) return;
+  const wrapper = tbody.closest('.table-wrapper');
+  if (!wrapper || wrapper.getBoundingClientRect().width === 0) return;
+
+  tbody.querySelectorAll('.vote-note').forEach((noteEl) => {
+    const wrap = noteEl.parentElement;
+    if (!wrap) return;
+    const voteKey = noteEl.dataset.voteKey;
+    const wasExpanded = state.expandedVotes.has(voteKey);
+
+    // Always measure overflow while clamped so notes that shrink drop stale toggles.
+    noteEl.classList.add('clamped');
+    const overflows = noteEl.scrollHeight > noteEl.clientHeight + 1;
+
+    let toggleBtn = wrap.querySelector('.vote-note-toggle');
+    if (!overflows) {
+      noteEl.classList.remove('clamped');
+      state.expandedVotes.delete(voteKey);
+      if (toggleBtn) toggleBtn.remove();
+      return;
+    }
+
+    noteEl.classList.toggle('clamped', !wasExpanded);
+    if (!toggleBtn) {
+      toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'vote-note-toggle';
+      toggleBtn.addEventListener('click', () => {
+        const key = noteEl.dataset.voteKey;
+        const routePrefix = `${state.activeRepoID}:${state.activeChangeID}:`;
+        if (!key || !key.startsWith(routePrefix)) return;
+        if (state.expandedVotes.has(key)) {
+          state.expandedVotes.delete(key);
+        } else {
+          state.expandedVotes.add(key);
+        }
+        syncVoteNoteToggles();
+      });
+      wrap.appendChild(toggleBtn);
+    }
+    toggleBtn.setAttribute('aria-expanded', wasExpanded ? 'true' : 'false');
+    toggleBtn.textContent = wasExpanded ? 'Show less' : 'Show more';
+  });
+}
+
+function ensureVoteNoteObservers() {
+  const wrapper = document.getElementById('votes-body')?.closest('.table-wrapper');
+  if (wrapper && !voteNoteResizeObserver && typeof ResizeObserver === 'function') {
+    voteNoteResizeObserver = new ResizeObserver((entries) => {
+      const width = Math.round(entries[0]?.contentRect?.width || 0);
+      if (width === 0 || width === lastVotesWidth) return;
+      lastVotesWidth = width;
+      syncVoteNoteToggles();
+    });
+    voteNoteResizeObserver.observe(wrapper);
+  }
+  if (!voteNoteFontListenerBound && document.fonts) {
+    voteNoteFontListenerBound = true;
+    if (document.fonts.addEventListener) {
+      document.fonts.addEventListener('loadingdone', syncVoteNoteToggles);
+    }
+    document.fonts.ready.then(syncVoteNoteToggles);
+  }
+}
+
 export function renderVotes(detail, onReloadDetail) {
   const tbody = document.getElementById('votes-body');
   const votes = detail.votes || [];
@@ -223,30 +294,8 @@ export function renderVotes(detail, onReloadDetail) {
     }
   }
   tbody.innerHTML = rows.join('') || '<tr><td colspan="6">No votes recorded yet.</td></tr>';
-  tbody.querySelectorAll('.vote-note').forEach((noteEl) => {
-    const voteKey = noteEl.dataset.voteKey;
-    const isExpanded = state.expandedVotes.has(voteKey);
-    if (!isExpanded && noteEl.scrollHeight <= noteEl.clientHeight + 1) return;
-
-    const toggleBtn = document.createElement('button');
-    toggleBtn.type = 'button';
-    toggleBtn.className = 'vote-note-toggle';
-    toggleBtn.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
-    toggleBtn.textContent = isExpanded ? 'Show less' : 'Show more';
-    toggleBtn.addEventListener('click', () => {
-      if (state.activeRepoID !== targetRepo || state.activeChangeID !== targetChange) return;
-      const nextExpanded = !state.expandedVotes.has(voteKey);
-      if (nextExpanded) {
-        state.expandedVotes.add(voteKey);
-      } else {
-        state.expandedVotes.delete(voteKey);
-      }
-      noteEl.classList.toggle('clamped', !nextExpanded);
-      toggleBtn.setAttribute('aria-expanded', nextExpanded ? 'true' : 'false');
-      toggleBtn.textContent = nextExpanded ? 'Show less' : 'Show more';
-    });
-    noteEl.parentElement.appendChild(toggleBtn);
-  });
+  ensureVoteNoteObservers();
+  syncVoteNoteToggles();
   tbody.querySelectorAll('.skip-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!targetRepo || !targetChange) return;
